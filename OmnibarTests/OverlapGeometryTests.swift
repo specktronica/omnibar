@@ -147,6 +147,41 @@ final class OverlapGeometryTests: XCTestCase {
         XCTAssertEqual(memory.restore, moved)
     }
 
+    func testAppFrameIsReadOnlyBeforeResizingOrForgettingAFit() {
+        XCTAssertTrue(OverlapGeometry.needsAppFrame(overlapsBar: true, cgFrame: filled, memory: nil))
+        XCTAssertFalse(OverlapGeometry.needsAppFrame(overlapsBar: false, cgFrame: small, memory: nil))
+        var memory = FitMemory()
+        memory.recordFit(fitted)
+        XCTAssertFalse(OverlapGeometry.needsAppFrame(overlapsBar: false, cgFrame: fitted, memory: memory))
+        XCTAssertTrue(OverlapGeometry.needsAppFrame(overlapsBar: false, cgFrame: small, memory: memory))
+    }
+
+    func testMissionControlPreviewsLeaveFittedWindowAndZoomAlone() {
+        var memory = FitMemory()
+        _ = step(small, nil, &memory)
+        _ = step(filled, 925, &memory)
+        memory.recordFit(fitted)
+
+        // Mission Control shrinks the window into a preview, and the window
+        // server reports the preview's frame: one in the bottom row covers
+        // the bar, one in the top row moved away from the fitted frame.
+        let bar = CGRect(x: 0, y: 0, width: 1440, height: 50)
+        let bottomRow = CGRect(x: 20, y: 700, width: 700, height: 290)
+        let topRow = CGRect(x: 740, y: 80, width: 700, height: 470)
+        XCTAssertTrue(OverlapGeometry.overlapsBar(cgFrame: bottomRow, bar: bar, primaryHeight: 1000))
+        XCTAssertFalse(OverlapGeometry.overlapsBar(cgFrame: topRow, bar: bar, primaryHeight: 1000))
+        XCTAssertTrue(OverlapGeometry.needsAppFrame(overlapsBar: true, cgFrame: bottomRow, memory: memory))
+        XCTAssertTrue(OverlapGeometry.needsAppFrame(overlapsBar: false, cgFrame: topRow, memory: memory))
+
+        // The app still reports the fitted frame, which clears the bar.
+        XCTAssertEqual(step(fitted, nil, &memory), .none)
+        XCTAssertEqual(memory.fitted, fitted)
+        XCTAssertEqual(memory.restore, small)
+
+        // After Mission Control, zooming again still puts back the earlier size.
+        XCTAssertEqual(step(filled, 925, &memory), .restore(small))
+    }
+
     func testTwoFailedVerifiesSkipPid() {
         var failCounts: [pid_t: Int] = [:]
         var skipped: Set<pid_t> = []

@@ -100,6 +100,21 @@ enum OverlapGeometry {
         return .fit(height: proposedHeight)
     }
 
+    /// True when the window server's frame cannot be trusted on its own and
+    /// the frame the app reports through Accessibility has to decide.
+    ///
+    /// Mission Control and App Exposé shrink and spread windows on screen,
+    /// and the window server reports those shrunken frames. A preview in the
+    /// bottom row looks like a window over the bar, and a fitted window looks
+    /// as if it moved, but the app's own frame has not changed. Accessibility
+    /// is read only when acting on the window server's frame would resize the
+    /// window or forget its fit, which is rare outside those overlays.
+    static func needsAppFrame(overlapsBar: Bool, cgFrame: CGRect, memory: FitMemory?) -> Bool {
+        if overlapsBar { return true }
+        guard let fitted = memory?.fitted else { return false }
+        return !TilingGeometry.framesMatch(cgFrame, fitted)
+    }
+
     /// The top edge stayed put or rose and the window got taller, as zooming
     /// does. Dragging by the title bar moves the top edge down instead.
     static func grewDownward(_ frame: CGRect, from fitted: CGRect, tolerance: CGFloat) -> Bool {
@@ -174,44 +189,60 @@ final class OverlapResizer {
                 skippedPIDs: skippedPIDs
             ) else { continue }
             guard window.isOnScreen else { continue }
-            let cocoa = ScreenGeometry.cocoaRect(fromCGRect: window.frame)
-            var overlap: (bar: CGRect, height: CGFloat)?
-            for bar in bars where window.screenID == bar.displayID || settings.showWindowsFromAllScreens {
-                if let newHeight = OverlapGeometry.proposedHeight(windowCocoa: cocoa, bar: bar.frame) {
-                    overlap = (bar.frame, newHeight)
-                    break
-                }
+            let windowBars = bars
+                .filter { window.screenID == $0.displayID || settings.showWindowsFromAllScreens }
+                .map(\.frame)
+            var frame = window.frame
+            var overlap = Self.overlap(of: frame, bars: windowBars)
+            var element: AXUIElement?
+            if OverlapGeometry.needsAppFrame(overlapsBar: overlap != nil, cgFrame: frame, memory: memory[window.id]) {
+                guard let found = WindowTracker.shared.axElement(for: window.id)
+                        ?? AXBridge.element(forWindowID: window.id, pid: window.pid),
+                      let appFrame = AXBridge.frame(of: found) else { continue }
+                element = found
+                frame = appFrame
+                overlap = Self.overlap(of: frame, bars: windowBars)
             }
             guard let overlap else {
                 _ = OverlapGeometry.fitAction(
-                    cgFrame: window.frame,
+                    cgFrame: frame,
                     proposedHeight: nil,
                     memory: &memory[window.id, default: FitMemory()]
                 )
                 continue
             }
-            guard let element = WindowTracker.shared.axElement(for: window.id)
-                ?? AXBridge.element(forWindowID: window.id, pid: window.pid) else { continue }
             // A fixed-size window can never clear the bar. Trying would
             // count as a failure and stop resizing for the whole app.
-            guard AXBridge.isSettable(element, attribute: kAXSizeAttribute as String) else { continue }
+            guard let element, AXBridge.isSettable(element, attribute: kAXSizeAttribute as String) else { continue }
 
             switch OverlapGeometry.fitAction(
-                cgFrame: window.frame,
+                cgFrame: frame,
                 proposedHeight: overlap.height,
                 memory: &memory[window.id, default: FitMemory()]
             ) {
             case .none:
                 break
-            case .restore(let frame):
-                _ = AXBridge.setFrame(element, cgFrame: frame)
+            case .restore(let earlier):
+                _ = AXBridge.setFrame(element, cgFrame: earlier)
             case .fit(let newHeight):
-                AXBridge.setSize(element, CGSize(width: cocoa.width, height: newHeight))
+                AXBridge.setSize(element, CGSize(width: frame.width, height: newHeight))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                     self?.verify(window: window, bar: overlap.bar)
                 }
             }
         }
+    }
+
+    /// The first bar the top-left-origin `cgFrame` covers, with the height
+    /// that clears it.
+    private static func overlap(of cgFrame: CGRect, bars: [CGRect]) -> (bar: CGRect, height: CGFloat)? {
+        let cocoa = ScreenGeometry.cocoaRect(fromCGRect: cgFrame)
+        for bar in bars {
+            if let height = OverlapGeometry.proposedHeight(windowCocoa: cocoa, bar: bar) {
+                return (bar, height)
+            }
+        }
+        return nil
     }
 
     private func verify(window: WindowInfo, bar: CGRect) {
