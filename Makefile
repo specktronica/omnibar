@@ -1,9 +1,13 @@
-.PHONY: build run release publish brew-install remove clean
+.PHONY: build test run release publish brew-install remove clean
 
 APP := build/Omnibar.app
 
 build:
 	./scripts/build.sh
+
+test:
+	./scripts/bootstrap.sh
+	xcodebuild -project Omnibar.xcodeproj -scheme Omnibar -destination 'platform=macOS' -derivedDataPath build/DerivedData test
 
 run: build
 	-killall Omnibar

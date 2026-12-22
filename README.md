@@ -54,6 +54,7 @@ open build/Omnibar.app
 
 ```bash
 make build    # same as ./scripts/build.sh
+make test     # regenerate project and run OmnibarTests
 make run      # build, kill a running Omnibar, open build/Omnibar.app
 make release  # Developer ID sign, notarize, staple, zip to build/Omnibar-<version>.zip
 make publish      # GitHub Release + Homebrew tap (needs the zip from make release)
@@ -137,8 +138,7 @@ Ethereum (mainnet):
 ## Tests
 
 ```bash
-./scripts/bootstrap.sh
-xcodebuild -project Omnibar.xcodeproj -scheme Omnibar -destination 'platform=macOS' test
+make test
 ```
 
 ## Documentation

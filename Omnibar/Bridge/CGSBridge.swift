@@ -240,10 +240,12 @@ nonisolated final class CGSBridge: SpacesProviding, Sendable {
               let raw = proc(connection)?.takeRetainedValue() as? [[String: Any]] else {
             return nil
         }
+        let displayIDByUUID = activeDisplayIDsByUUID()
         var displays: [DisplaySpaces] = []
+        displays.reserveCapacity(raw.count)
         for entry in raw {
             let uuid = (entry["Display Identifier"] as? String) ?? ""
-            let displayID = displayID(fromUUID: uuid)
+            let displayID = displayIDByUUID[uuid.lowercased()] ?? 0
             let current = entry["Current Space"] as? [String: Any]
             let currentID = spaceID(from: current?["ManagedSpaceID"] ?? current?["id64"])
             let currentType = (current?["type"] as? NSNumber)?.int32Value ?? 0
@@ -277,15 +279,20 @@ nonisolated final class CGSBridge: SpacesProviding, Sendable {
         return CFUUIDCreateString(kCFAllocatorDefault, uuid) as String
     }
 
-    private func displayID(fromUUID uuid: String) -> CGDirectDisplayID {
+    private func activeDisplayIDsByUUID() -> [String: CGDirectDisplayID] {
         var displayCount: UInt32 = 0
         CGGetActiveDisplayList(0, nil, &displayCount)
+        guard displayCount > 0 else { return [:] }
         var displays = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
         CGGetActiveDisplayList(displayCount, &displays, &displayCount)
-        for display in displays where displayUUIDString(display)?.caseInsensitiveCompare(uuid) == .orderedSame {
-            return display
+        var map: [String: CGDirectDisplayID] = [:]
+        map.reserveCapacity(Int(displayCount))
+        for display in displays.prefix(Int(displayCount)) {
+            if let uuid = displayUUIDString(display) {
+                map[uuid.lowercased()] = display
+            }
         }
-        return 0
+        return map
     }
 }
 

@@ -15,6 +15,8 @@ final class ThumbnailService {
     private var inFlight: Set<CGWindowID> = []
     private var shareableContent: SCShareableContent?
     private var shareableContentDate: Date = .distantPast
+    private var isFetchingShareableContent = false
+    private var shareableContentWaiters: [CheckedContinuation<Void, Error>] = []
 
     func cached(windowID: CGWindowID) -> NSImage? {
         cache[windowID]?.image
@@ -46,8 +48,8 @@ final class ThumbnailService {
             let sourceWidth = max(window.frame.width, 1)
             let sourceHeight = max(window.frame.height, 1)
             let ratio = min(maxSize / sourceWidth, maxSize / sourceHeight, 1)
-            config.width = Int(sourceWidth * ratio * scale)
-            config.height = Int(sourceHeight * ratio * scale)
+            config.width = max(1, Int(sourceWidth * ratio * scale))
+            config.height = max(1, Int(sourceHeight * ratio * scale))
             config.showsCursor = false
             config.captureResolution = .best
             let cgImage = try await SCScreenshotManager.captureImage(
@@ -73,9 +75,34 @@ final class ThumbnailService {
         if let shareableContent, Date().timeIntervalSince(shareableContentDate) < 2 {
             return shareableContent
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        shareableContent = content
-        shareableContentDate = Date()
-        return content
+        if isFetchingShareableContent {
+            try await withCheckedThrowingContinuation { continuation in
+                shareableContentWaiters.append(continuation)
+            }
+            if let shareableContent {
+                return shareableContent
+            }
+        }
+        isFetchingShareableContent = true
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            shareableContent = content
+            shareableContentDate = Date()
+            isFetchingShareableContent = false
+            let waiters = shareableContentWaiters
+            shareableContentWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+            return content
+        } catch {
+            isFetchingShareableContent = false
+            let waiters = shareableContentWaiters
+            shareableContentWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume(throwing: error)
+            }
+            throw error
+        }
     }
 }

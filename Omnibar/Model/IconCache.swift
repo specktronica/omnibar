@@ -5,21 +5,31 @@ enum IconCache: Sendable {
     nonisolated private final class Storage: @unchecked Sendable {
         let lock = NSLock()
         var cache: [String: NSImage] = [:]
+        var pathByBundleID: [String: String] = [:]
         var names: [String: String] = [:]
     }
 
     nonisolated private static let storage = Storage()
 
     nonisolated static func icon(forBundleID bundleID: String) -> NSImage? {
-        if let cached = cachedImage(bundleID) { return cached }
+        storage.lock.lock()
+        let cachedPath = storage.pathByBundleID[bundleID]
+        let cached = cachedPath.flatMap { storage.cache[$0] }
+        storage.lock.unlock()
+        if let cached { return cached }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-        return store(NSWorkspace.shared.icon(forFile: url.path), key: bundleID)
+        let path = url.path
+        let image = icon(for: url)
+        storage.lock.lock()
+        storage.pathByBundleID[bundleID] = path
+        storage.lock.unlock()
+        return image
     }
 
     nonisolated static func icon(for url: URL) -> NSImage {
         let key = url.path
         if let cached = cachedImage(key) { return cached }
-        return store(NSWorkspace.shared.icon(forFile: url.path), key: key)
+        return store(NSWorkspace.shared.icon(forFile: key), key: key)
     }
 
     nonisolated static func prefetch(urls: [URL]) {

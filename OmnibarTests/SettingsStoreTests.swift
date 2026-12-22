@@ -77,10 +77,39 @@ final class SettingsStoreTests: XCTestCase {
         let store = SettingsStore(
             defaults: isolated.defaults,
             syncLoginItem: { _ in },
-            applyDockFromSettings: { applied += 1 },
-            revertDock: {}
+            applyDockFromSettings: { applied += 1 }
         )
         store.update { $0.moveDockToRight = false }
+        XCTAssertEqual(applied, 1)
+    }
+
+    @MainActor
+    func testResetToDefaultsSyncsDockOnceWhenMoveDockWasOff() {
+        var applied = 0
+        let store = SettingsStore(
+            defaults: isolated.defaults,
+            syncLoginItem: { _ in },
+            applyDockFromSettings: { applied += 1 }
+        )
+        store.update { $0.moveDockToRight = false }
+        applied = 0
+        store.resetToDefaults()
+        XCTAssertTrue(store.settings.moveDockToRight)
+        XCTAssertEqual(applied, 1)
+    }
+
+    @MainActor
+    func testResetToDefaultsSyncsDockWhenMoveDockWasAlreadyOn() {
+        var applied = 0
+        let store = SettingsStore(
+            defaults: isolated.defaults,
+            syncLoginItem: { _ in },
+            applyDockFromSettings: { applied += 1 }
+        )
+        store.update { $0.transparency = 0.1 }
+        XCTAssertEqual(applied, 0)
+        store.resetToDefaults()
+        XCTAssertTrue(store.settings.moveDockToRight)
         XCTAssertEqual(applied, 1)
     }
 }

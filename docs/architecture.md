@@ -110,7 +110,7 @@ All of these are keys in `UserDefaults.standard`:
 | `omnibar.recents.v1` | recent-launch bundle IDs |
 | `omnibar.dock.backup.v1` | Dock autohide, delay, time-modifier, and orientation backup while the Dock is pinned to the right |
 
-`OrderStore` is memory-only. `SettingsStore.resetToDefaults()` keeps the current launch-at-login value, writes default settings, reverts Dock, and clears order.
+`OrderStore` is memory-only. `SettingsStore.resetToDefaults()` keeps the current launch-at-login value, writes default settings, syncs the Dock to the restored default, and clears order.
 
 ## Private and privileged APIs
 

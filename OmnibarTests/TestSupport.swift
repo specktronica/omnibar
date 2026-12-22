@@ -23,8 +23,7 @@ func isolatedSettingsStore(_ defaults: UserDefaults) -> SettingsStore {
     SettingsStore(
         defaults: defaults,
         syncLoginItem: { _ in },
-        applyDockFromSettings: {},
-        revertDock: {}
+        applyDockFromSettings: {}
     )
 }
 

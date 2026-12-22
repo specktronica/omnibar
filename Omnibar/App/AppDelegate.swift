@@ -10,7 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsStore.shared.load()
         statusItem.setup()
         AppCatalog.shared.start()
-        DockManager.shared.applyFromSettings()
 
         NotificationCenter.default.addObserver(
             forName: .omnibarPermissionsDidChange,
@@ -46,10 +45,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onboardingShowing: OnboardingWindow.isShowing,
             accessibilityTrusted: PermissionsManager.shared.accessibilityTrusted
         ) {
-        case .ignore, .none:
+        case .ignore:
             break
         case .revealOnboarding:
             OnboardingWindow.reveal()
+        case .showOnboarding:
+            OnboardingWindow.show()
         case .showSettings:
             SettingsWindow.show()
         }
@@ -57,8 +58,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        PermissionsManager.shared.refreshConflictingCopy()
-        PermissionsManager.shared.refresh()
         if OnboardingWindow.isShowing {
             OnboardingWindow.reveal()
         }
@@ -87,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alreadyStarted: started
         ) else { return }
         started = true
+        DockManager.shared.applyFromSettings()
         WindowTracker.shared.start()
         ScreenMonitor.shared.start()
         TilingHotkeys.shared.start()

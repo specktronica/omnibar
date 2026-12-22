@@ -143,7 +143,6 @@ final class OverlapResizer {
     static let shared = OverlapResizer()
 
     private var failCounts: [pid_t: Int] = [:]
-    private var lastResize: Date = .distantPast
     private var skippedPIDs: Set<pid_t> = []
     private var pending: [WindowInfo] = []
     private var debounceWork: DispatchWorkItem?
@@ -164,6 +163,9 @@ final class OverlapResizer {
     /// Called while auto-resize is off, so windows zoomed in the meantime are
     /// fitted afresh rather than put back to an old frame.
     func reset() {
+        debounceWork?.cancel()
+        debounceWork = nil
+        pending.removeAll()
         failCounts.removeAll()
         skippedPIDs.removeAll()
         memory.removeAll()
@@ -246,6 +248,7 @@ final class OverlapResizer {
     }
 
     private func verify(window: WindowInfo, bar: CGRect) {
+        guard SettingsStore.shared.settings.autoResizeOverlapping else { return }
         guard let element = WindowTracker.shared.axElement(for: window.id)
                 ?? AXBridge.element(forWindowID: window.id, pid: window.pid),
               let frame = AXBridge.frame(of: element) else { return }

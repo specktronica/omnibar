@@ -56,9 +56,9 @@ final class TaskItemView: NSView {
 
     func apply(item: TaskItem, settings: AppSettings, currentSpace: UInt64? = nil) {
         let token = Self.displayToken(item: item, settings: settings, currentSpace: currentSpace)
+        self.item = item
         if token == appliedToken { return }
         appliedToken = token
-        self.item = item
         self.settings = settings
         self.currentSpace = currentSpace
         refresh()
@@ -226,7 +226,6 @@ final class TaskItemView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let dim = settings.indicateMinimizedHidden && item.isMinimizedOrHidden
         let tile = bounds.insetBy(dx: 2, dy: 3)
         let stacked = item.windows.count > 1 && (hovered || item.isActive)
         if stacked {
@@ -265,10 +264,11 @@ final class TaskItemView: NSView {
             NSColor.labelColor.withAlphaComponent(0.10).setFill()
             NSBezierPath(roundedRect: tile, xRadius: 8, yRadius: 8).fill()
         }
-        alphaValue = dim ? 0.55 : 1
     }
 
     private func refresh() {
+        let dim = settings.indicateMinimizedHidden && item.isMinimizedOrHidden
+        alphaValue = dim ? 0.55 : 1
         iconView.image = icon()
         badgeView.text = item.badge
         if item.isPinnedLauncher || !settings.compactItems || item.windows.isEmpty {

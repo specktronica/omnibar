@@ -16,7 +16,7 @@ blocked_name() {
   local base
   base="$(basename "$1")"
   case "$base" in
-    *.p8|*.p12|*.pfx|*.p15|*.key|*.mobileprovision)
+    *.p8|*.p12|*.pfx|*.p15|*.key|*.mobileprovision|.env|.env.*)
       return 0
       ;;
     AuthKey_*)
@@ -42,7 +42,7 @@ scan_file() {
     echo "blocked private key material: $f" >&2
     return 1
   fi
-  if grep -qEI -e 'gho_[A-Za-z0-9]{36,}' -e 'github_pat_[A-Za-z0-9_]{20,}' -- "$f"; then
+  if grep -qEI -e 'gh[po]_[A-Za-z0-9]{36,}' -e 'github_pat_[A-Za-z0-9_]{20,}' -- "$f"; then
     echo "blocked GitHub token: $f" >&2
     return 1
   fi

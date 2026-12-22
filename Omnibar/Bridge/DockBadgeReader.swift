@@ -10,11 +10,13 @@ final class DockBadgeReader {
     private var nameToBundle: [String: String] = [:]
     private var nameMapAppPIDs: Set<pid_t> = []
     private var nameMapPins: [String] = []
+    private var isRunning = false
     private var refreshInFlight = false
     private var refreshQueued = false
 
     func start() {
         stop()
+        isRunning = true
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -24,6 +26,7 @@ final class DockBadgeReader {
     }
 
     func stop() {
+        isRunning = false
         timer?.invalidate()
         timer = nil
         refreshInFlight = false
@@ -35,6 +38,7 @@ final class DockBadgeReader {
     }
 
     func refresh() {
+        guard isRunning else { return }
         guard PermissionsManager.shared.accessibilityTrusted || AXIsProcessTrusted() else { return }
         guard let dock = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.dock" }) else {
             return
@@ -51,6 +55,7 @@ final class DockBadgeReader {
             let next = await WindowScanner.shared.readDockBadges(dockPID: pid, nameMap: nameMap)
             await MainActor.run {
                 self.refreshInFlight = false
+                guard self.isRunning else { return }
                 if next != self.badges {
                     self.badges = next
                     NotificationCenter.default.post(name: .omnibarBadgesDidChange, object: nil)

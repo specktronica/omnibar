@@ -9,7 +9,6 @@ final class SettingsStore {
     private let defaults: UserDefaults
     private let syncLoginItem: (Bool) -> Void
     private let applyDockFromSettings: () -> Void
-    private let revertDock: () -> Void
     private var isLoading = false
 
     var settings: AppSettings {
@@ -29,13 +28,15 @@ final class SettingsStore {
     init(
         defaults: UserDefaults = .standard,
         syncLoginItem: @escaping (Bool) -> Void = { LoginItem.sync(enabled: $0) },
-        applyDockFromSettings: @escaping () -> Void = { DockManager.shared.applyFromSettings() },
-        revertDock: @escaping () -> Void = { DockManager.shared.revertIfNeeded() }
+        applyDockFromSettings: @escaping () -> Void = {
+            if !OnboardingWindow.isShowing {
+                DockManager.shared.applyFromSettings()
+            }
+        }
     ) {
         self.defaults = defaults
         self.syncLoginItem = syncLoginItem
         self.applyDockFromSettings = applyDockFromSettings
-        self.revertDock = revertDock
         if let data = defaults.data(forKey: Self.defaultsKey),
            let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
             settings = decoded
@@ -62,10 +63,13 @@ final class SettingsStore {
 
     func resetToDefaults() {
         let launch = settings.launchAtLogin
+        let previousMoveDock = settings.moveDockToRight
         var next = AppSettings.default
         next.launchAtLogin = launch
         settings = next
-        revertDock()
+        if previousMoveDock == settings.moveDockToRight {
+            applyDockFromSettings()
+        }
         OrderStore.shared.reset()
     }
 

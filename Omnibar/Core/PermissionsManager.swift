@@ -62,6 +62,100 @@ enum ScreenRecordingAccess: Equatable {
     }
 }
 
+/// Multi-app fallback probe for Accessibility trust.
+///
+/// `AXIsProcessTrusted()` can lag behind a newly flipped toggle in System Settings
+/// for the current process. Probing several reliable system/regular apps off the
+/// main thread with a short messaging timeout avoids false negatives and UI hangs.
+nonisolated enum AccessibilityProbe {
+    struct AppSnapshot: Sendable, Equatable {
+        let pid: pid_t
+        let bundleID: String?
+        let isRegular: Bool
+        let isTerminated: Bool
+    }
+
+    static let messagingTimeout: Float = 0.25
+    static let maxCandidates = 6
+
+    private static let preferredBundleIDs = [
+        "com.apple.finder",
+        "com.apple.systempreferences",
+        "com.apple.Preferences",
+        "com.apple.dock"
+    ]
+
+    static func candidatePIDs(runningApps: [AppSnapshot], selfPID: pid_t) -> [pid_t] {
+        var result: [pid_t] = []
+        var seen: Set<pid_t> = [0, selfPID]
+
+        for preferred in preferredBundleIDs {
+            for app in runningApps where !app.isTerminated && app.bundleID == preferred {
+                if seen.insert(app.pid).inserted {
+                    result.append(app.pid)
+                }
+            }
+        }
+        for app in runningApps where !app.isTerminated && app.isRegular {
+            if seen.insert(app.pid).inserted {
+                result.append(app.pid)
+            }
+        }
+        return result
+    }
+
+    static func canInspectAny(
+        pids: [pid_t],
+        probe: (pid_t) -> AXError
+    ) -> Bool {
+        for pid in pids.prefix(maxCandidates) {
+            let err = probe(pid)
+            if err == .success {
+                return true
+            }
+            if err == .apiDisabled {
+                return false
+            }
+        }
+        return false
+    }
+
+    static func probeApplication(pid: pid_t) -> AXError {
+        let element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value)
+    }
+}
+
+/// How clicking an Enable button should interact with TCC and System Settings.
+enum PermissionPromptPolicy {
+    enum AccessibilityAction: Equatable {
+        /// First click registers Omnibar in TCC's Accessibility table and shows
+        /// macOS's native "Open System Settings" dialog without opening a
+        /// competing System Settings window underneath it.
+        case requestSystemPrompt
+        /// Subsequent clicks jump straight to Privacy & Security → Accessibility.
+        case openSystemSettings
+    }
+
+    enum ScreenRecordingAction: Equatable {
+        /// First click registers Omnibar via `CGRequestScreenCaptureAccess()`
+        /// and opens Privacy & Security → Screen Recording.
+        case requestAndOpenSystemSettings
+        /// Subsequent clicks jump straight to Privacy & Security → Screen Recording.
+        case openSystemSettings
+    }
+
+    static func accessibilityAction(hasPrompted: Bool) -> AccessibilityAction {
+        hasPrompted ? .openSystemSettings : .requestSystemPrompt
+    }
+
+    static func screenRecordingAction(hasPrompted: Bool) -> ScreenRecordingAction {
+        hasPrompted ? .openSystemSettings : .requestAndOpenSystemSettings
+    }
+}
+
 @Observable
 final class PermissionsManager {
     static let shared = PermissionsManager()
@@ -72,6 +166,8 @@ final class PermissionsManager {
     private(set) var screenRecordingNeedsRestart: Bool
     /// Another copy of Omnibar.app whose designated requirement differs from this process.
     private(set) var conflictingCopyURL: URL?
+    private(set) var hasPromptedAccessibility = false
+    private(set) var hasPromptedScreenRecording = false
 
     var screenRecordingAccess: ScreenRecordingAccess {
         if screenRecordingTrusted { return .trusted }
@@ -82,15 +178,22 @@ final class PermissionsManager {
     private let screenRecordingTrustedAtLaunch: Bool
     private var observedScreenRecordingGrant = false
     private var pollTimer: Timer?
+    private var pollingOwners: Set<String> = []
+    private var axProbeTask: Task<Void, Never>?
+    private var conflictTask: Task<Void, Never>?
+    private var accessibilityBurstTask: Task<Void, Never>?
+    private var probeObservedAccessibility = false
 
     init() {
-        accessibilityTrusted = AXIsProcessTrusted()
+        accessibilityTrusted = Self.readFastAccessibilityTrusted()
         let preflight = CGPreflightScreenCaptureAccess()
         screenRecordingTrustedAtLaunch = preflight
         let access = ScreenRecordingAccess.accessAtLaunch(preflight: preflight)
         screenRecordingTrusted = access == .trusted
         screenRecordingNeedsRestart = access == .pendingRestart
-        conflictingCopyURL = InstallConflict.detect()
+        conflictingCopyURL = nil
+        refreshConflictingCopy()
+
         NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -107,79 +210,108 @@ final class PermissionsManager {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(400))
-                self?.refresh()
-                try? await Task.sleep(for: .milliseconds(800))
-                self?.refresh()
+                self?.scheduleAccessibilityRefreshBurst()
             }
         }
     }
 
     func refresh() {
-        let ax = Self.readAccessibilityTrusted()
+        let fastAX = Self.readFastAccessibilityTrusted()
         let preflight = CGPreflightScreenCaptureAccess()
-        observedScreenRecordingGrant = ScreenRecordingAccess.observedGrant(
-            trustedAtLaunch: screenRecordingTrustedAtLaunch,
+        let tccListed = Self.screenRecordingListedInTCC()
+
+        if fastAX {
+            probeObservedAccessibility = false
+        }
+        applyState(
+            accessibility: fastAX || probeObservedAccessibility,
             preflight: preflight,
-            tccListed: Self.screenRecordingListedInTCC(),
-            previouslyObserved: observedScreenRecordingGrant
+            tccListed: tccListed
         )
-        let access = ScreenRecordingAccess.resolve(
-            trustedAtLaunch: screenRecordingTrustedAtLaunch,
-            preflight: preflight,
-            tccListed: observedScreenRecordingGrant
-        )
-        let screenTrusted = access == .trusted
-        let needsRestart = access == .pendingRestart
-        let changed = ax != accessibilityTrusted
-            || screenTrusted != screenRecordingTrusted
-            || needsRestart != screenRecordingNeedsRestart
-        accessibilityTrusted = ax
-        screenRecordingTrusted = screenTrusted
-        screenRecordingNeedsRestart = needsRestart
-        if changed {
-            NotificationCenter.default.post(name: .omnibarPermissionsDidChange, object: nil)
+
+        if !fastAX {
+            scheduleBackgroundAccessibilityProbe()
         }
     }
 
     func refreshConflictingCopy() {
-        conflictingCopyURL = InstallConflict.detect()
-    }
-
-    func startPolling() {
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.refresh()
+        guard conflictTask == nil else { return }
+        let ourURL = Bundle.main.bundleURL
+        let bundleID = Bundle.main.bundleIdentifier ?? "io.specktronica.omnibar"
+        let preferredURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        conflictTask = Task.detached(priority: .utility) { [weak self] in
+            let detected = InstallConflict.detect(ourURL: ourURL, preferredURL: preferredURL)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.conflictTask = nil
+                self.conflictingCopyURL = detected
             }
         }
-        pollTimer?.tolerance = 0.2
+    }
+
+    func startPolling(owner: String = "default") {
+        pollingOwners.insert(owner)
+        if pollTimer == nil {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor in
+                    self?.refresh()
+                }
+            }
+            timer.tolerance = 0.15
+            RunLoop.main.add(timer, forMode: .common)
+            pollTimer = timer
+        }
         refresh()
     }
 
-    func stopPolling() {
+    func stopPolling(owner: String = "default") {
+        pollingOwners.remove(owner)
+        guard pollingOwners.isEmpty else { return }
         pollTimer?.invalidate()
         pollTimer = nil
     }
 
     @discardableResult
     func promptAccessibility() -> Bool {
-        // Do not call AXIsProcessTrustedWithOptions(prompt: true). That presents
-        // Apple's "Open System Settings" / Deny alert on top of the Privacy pane
-        // we open here. Onboarding polls independently of that alert.
-        Self.openPrivacySettings(anchor: "Privacy_Accessibility")
-        startPolling()
+        let action = PermissionPromptPolicy.accessibilityAction(hasPrompted: hasPromptedAccessibility)
+        switch action {
+        case .requestSystemPrompt:
+            hasPromptedAccessibility = true
+            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            let trusted = AXIsProcessTrustedWithOptions(options)
+            if trusted {
+                applyState(
+                    accessibility: true,
+                    preflight: CGPreflightScreenCaptureAccess(),
+                    tccListed: Self.screenRecordingListedInTCC()
+                )
+            }
+        case .openSystemSettings:
+            Self.openPrivacySettings(anchor: "Privacy_Accessibility")
+        }
         return accessibilityTrusted
+    }
+
+    func openAccessibilitySettings() {
+        hasPromptedAccessibility = true
+        Self.openPrivacySettings(anchor: "Privacy_Accessibility")
     }
 
     @discardableResult
     func promptScreenRecording() -> Bool {
-        // Screen Recording only lists apps that have requested capture.
-        // CGRequestScreenCaptureAccess() inserts this process; the + button
-        // does not. The system alert is unavoidable on that first request.
-        _ = CGRequestScreenCaptureAccess()
-        Self.openPrivacySettings(anchor: "Privacy_ScreenCapture")
-        startPolling()
+        let action = PermissionPromptPolicy.screenRecordingAction(hasPrompted: hasPromptedScreenRecording)
+        switch action {
+        case .requestAndOpenSystemSettings:
+            hasPromptedScreenRecording = true
+            // Screen Recording only lists apps that have requested capture.
+            // CGRequestScreenCaptureAccess() inserts this process; the + button
+            // does not. Opening the pane ensures subsequent launches or prior
+            // denials still land directly on the toggle.
+            _ = CGRequestScreenCaptureAccess()
+            Self.openPrivacySettings(anchor: "Privacy_ScreenCapture")
+        case .openSystemSettings:
+            Self.openPrivacySettings(anchor: "Privacy_ScreenCapture")
+        }
         refresh()
         return screenRecordingTrusted
     }
@@ -198,34 +330,103 @@ final class PermissionsManager {
         }
     }
 
+    private func applyState(accessibility: Bool, preflight: Bool, tccListed: Bool) {
+        let previousAX = accessibilityTrusted
+        let previousSR = screenRecordingAccess
+
+        observedScreenRecordingGrant = ScreenRecordingAccess.observedGrant(
+            trustedAtLaunch: screenRecordingTrustedAtLaunch,
+            preflight: preflight,
+            tccListed: tccListed,
+            previouslyObserved: observedScreenRecordingGrant
+        )
+        let access = ScreenRecordingAccess.resolve(
+            trustedAtLaunch: screenRecordingTrustedAtLaunch,
+            preflight: preflight,
+            tccListed: observedScreenRecordingGrant
+        )
+        let screenTrusted = access == .trusted
+        let needsRestart = access == .pendingRestart
+        let changed = accessibility != accessibilityTrusted
+            || screenTrusted != screenRecordingTrusted
+            || needsRestart != screenRecordingNeedsRestart
+
+        accessibilityTrusted = accessibility
+        screenRecordingTrusted = screenTrusted
+        screenRecordingNeedsRestart = needsRestart
+
+        if changed {
+            NotificationCenter.default.post(name: .omnibarPermissionsDidChange, object: nil)
+            if OnboardingLogic.shouldAutoRevealOnboarding(
+                previousAccessibility: previousAX,
+                newAccessibility: accessibility,
+                previousScreenRecording: previousSR,
+                newScreenRecording: access
+            ) {
+                NotificationCenter.default.post(name: .omnibarPermissionsDidGrant, object: nil)
+            }
+        }
+    }
+
+    private func scheduleAccessibilityRefreshBurst() {
+        accessibilityBurstTask?.cancel()
+        accessibilityBurstTask = Task { @MainActor [weak self] in
+            self?.refresh()
+            for delay in [250, 500, 750] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { return }
+                self?.refresh()
+            }
+        }
+    }
+
+    private func scheduleBackgroundAccessibilityProbe() {
+        guard axProbeTask == nil else { return }
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let snapshots = NSWorkspace.shared.runningApplications.map {
+            AccessibilityProbe.AppSnapshot(
+                pid: $0.processIdentifier,
+                bundleID: $0.bundleIdentifier,
+                isRegular: $0.activationPolicy == .regular,
+                isTerminated: $0.isTerminated
+            )
+        }
+        let pids = AccessibilityProbe.candidatePIDs(runningApps: snapshots, selfPID: selfPID)
+        guard !pids.isEmpty else { return }
+
+        axProbeTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let canInspect = AccessibilityProbe.canInspectAny(
+                pids: pids,
+                probe: AccessibilityProbe.probeApplication(pid:)
+            )
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.axProbeTask = nil
+                self.probeObservedAccessibility = canInspect
+                let fastAX = Self.readFastAccessibilityTrusted()
+                if fastAX {
+                    self.probeObservedAccessibility = false
+                }
+                self.applyState(
+                    accessibility: fastAX || canInspect,
+                    preflight: CGPreflightScreenCaptureAccess(),
+                    tccListed: Self.screenRecordingListedInTCC()
+                )
+            }
+        }
+    }
+
+    private static func readFastAccessibilityTrusted() -> Bool {
+        if AXIsProcessTrusted() { return true }
+        let options = ["AXTrustedCheckOptionPrompt": false] as CFDictionary
+        return AXIsProcessTrustedWithOptions(options)
+    }
+
     private static func screenRecordingListedInTCC() -> Bool {
         let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
         return ScreenRecordingAccess.titlesIndicateTCCGrant(
             windows: windows,
             selfPID: ProcessInfo.processInfo.processIdentifier
         )
-    }
-
-    private static func readAccessibilityTrusted() -> Bool {
-        if AXIsProcessTrusted() { return true }
-        let options = ["AXTrustedCheckOptionPrompt": false] as CFDictionary
-        if AXIsProcessTrustedWithOptions(options) { return true }
-        // AXIsProcessTrusted() can stay false until relaunch after a new grant.
-        // Probe another process: that requires Accessibility and does not depend
-        // on whether Omnibar itself is focused (unlike AXFocusedApplication).
-        return canInspectOtherProcess()
-    }
-
-    private static func canInspectOtherProcess() -> Bool {
-        let selfPID = ProcessInfo.processInfo.processIdentifier
-        guard let other = NSWorkspace.shared.runningApplications.first(where: {
-            $0.processIdentifier != selfPID && $0.activationPolicy == .regular && !$0.isTerminated
-        }) else {
-            return false
-        }
-        let element = AXUIElementCreateApplication(other.processIdentifier)
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value)
-        return result == .success
     }
 }

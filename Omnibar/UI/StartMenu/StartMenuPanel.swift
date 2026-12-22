@@ -13,6 +13,7 @@ final class StartMenuPanel: NSPanel {
     private let recents = RecentAppsView()
     private var localMonitor: Any?
     private var globalMonitor: Any?
+    nonisolated(unsafe) private var notificationTokens: [NSObjectProtocol] = []
     private var startButtonScreenRect: NSRect = .zero
     private var query = ""
     private var lastQuery: String?
@@ -69,20 +70,36 @@ final class StartMenuPanel: NSPanel {
         }
         recents.onLaunch = launch
 
-        NotificationCenter.default.addObserver(
+        let catalogToken = NotificationCenter.default.addObserver(
             forName: .omnibarCatalogDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.reload() }
         }
-        NotificationCenter.default.addObserver(
+        let pinsToken = NotificationCenter.default.addObserver(
             forName: .omnibarPinsDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.reload() }
         }
+        notificationTokens = [catalogToken, pinsToken]
+    }
+
+    deinit {
+        for token in notificationTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    override func close() {
+        for token in notificationTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        notificationTokens.removeAll()
+        dismiss()
+        super.close()
     }
 
     override var canBecomeKey: Bool { true }

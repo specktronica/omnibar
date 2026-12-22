@@ -297,6 +297,9 @@ private struct TilingPane: View {
 
 private struct ThumbnailsPane: View {
     @Binding var settings: AppSettings
+    private let permissions = PermissionsManager.shared
+    private static let pollOwner = "settings-thumbnails"
+
     var body: some View {
         Form {
             Slider(value: $settings.thumbnailDelay, in: 0...1.5, step: 0.05) {
@@ -306,14 +309,41 @@ private struct ThumbnailsPane: View {
                 Text("Thumbnail size")
             }
             Toggle("Show window title in thumbnail", isOn: $settings.showTitleInThumbnail)
-            Text("Screen Recording is optional. Without it, Omnibar shows the app icon instead of a live preview.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Button("Request Screen Recording…") {
-                _ = PermissionsManager.shared.promptScreenRecording()
+            Section("Screen Recording") {
+                LabeledContent("Status") {
+                    switch permissions.screenRecordingAccess {
+                    case .trusted:
+                        Label("Granted", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    case .pendingRestart:
+                        Label("Restart required", systemImage: "arrow.clockwise.circle.fill")
+                            .foregroundStyle(.orange)
+                    case .denied:
+                        Text("Not granted")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text("Screen Recording is optional. Without it, Omnibar shows the app icon instead of a live preview.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if permissions.screenRecordingNeedsRestart {
+                    Button("Restart Omnibar") {
+                        AppRelaunch.perform()
+                    }
+                } else if !permissions.screenRecordingTrusted {
+                    Button(permissions.hasPromptedScreenRecording ? "Open System Settings…" : "Enable Screen Recording…") {
+                        _ = PermissionsManager.shared.promptScreenRecording()
+                    }
+                }
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            PermissionsManager.shared.startPolling(owner: Self.pollOwner)
+        }
+        .onDisappear {
+            PermissionsManager.shared.stopPolling(owner: Self.pollOwner)
+        }
     }
 }
 
@@ -448,7 +478,6 @@ private struct AdvancedPane: View {
             }
             Button("Reset to defaults") {
                 SettingsStore.shared.resetToDefaults()
-                DockManager.shared.revertIfNeeded()
             }
         }
         .formStyle(.grouped)

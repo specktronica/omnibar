@@ -151,8 +151,8 @@ nonisolated enum AXBridge {
     static func copyElement(_ element: AXUIElement, attribute: String) -> AXUIElement? {
         var value: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard err == .success else { return nil }
-        return (value as! AXUIElement)
+        guard err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return unsafeBitCast(value, to: AXUIElement.self)
     }
 
     static func copyElements(_ element: AXUIElement, attribute: String) -> [AXUIElement] {
@@ -179,18 +179,20 @@ nonisolated enum AXBridge {
     static func copyPoint(_ element: AXUIElement, attribute: String) -> CGPoint? {
         var value: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard err == .success, let axValue = value else { return nil }
+        guard err == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeBitCast(value, to: AXValue.self)
         var point = CGPoint.zero
-        guard AXValueGetValue(axValue as! AXValue, .cgPoint, &point) else { return nil }
+        guard AXValueGetValue(axValue, .cgPoint, &point) else { return nil }
         return point
     }
 
     static func copySize(_ element: AXUIElement, attribute: String) -> CGSize? {
         var value: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard err == .success, let axValue = value else { return nil }
+        guard err == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeBitCast(value, to: AXValue.self)
         var size = CGSize.zero
-        guard AXValueGetValue(axValue as! AXValue, .cgSize, &size) else { return nil }
+        guard AXValueGetValue(axValue, .cgSize, &size) else { return nil }
         return size
     }
 
@@ -228,28 +230,41 @@ nonisolated enum AXBridge {
         return observed
     }
 
-    static func findMenuItem(pid: pid_t, titles: [String]) -> AXUIElement? {
+    /// Searches top-level menus (preferring File / Window and bounding depth so
+    /// large Bookmarks or History submenus are never walked).
+    static func findMenuItem(pid: pid_t, titles: [String], maxDepth: Int = 2) -> AXUIElement? {
         let app = application(pid: pid)
         guard let menuBar = copyElement(app, attribute: kAXMenuBarAttribute as String) else { return nil }
         let menus = copyElements(menuBar, attribute: kAXChildrenAttribute as String)
-        for menuBarItem in menus {
+        let preferredTitles: Set<String> = ["file", "window", "shell"]
+        let prioritized = menus.sorted { lhs, rhs in
+            let lPreferred = preferredTitles.contains(copyString(lhs, attribute: kAXTitleAttribute as String)?.lowercased() ?? "")
+            let rPreferred = preferredTitles.contains(copyString(rhs, attribute: kAXTitleAttribute as String)?.lowercased() ?? "")
+            return lPreferred && !rPreferred
+        }
+        let lowered = Set(titles.map { $0.lowercased() })
+        for menuBarItem in prioritized {
             let menuChildren = copyElements(menuBarItem, attribute: kAXChildrenAttribute as String)
-            if let found = findMenuItem(in: menuChildren, titles: titles) {
+            if let found = findMenuItem(in: menuChildren, loweredTitles: lowered, remainingDepth: maxDepth) {
                 return found
             }
         }
         return nil
     }
 
-    private static func findMenuItem(in items: [AXUIElement], titles: [String]) -> AXUIElement? {
-        let lowered = Set(titles.map { $0.lowercased() })
+    private static func findMenuItem(
+        in items: [AXUIElement],
+        loweredTitles: Set<String>,
+        remainingDepth: Int
+    ) -> AXUIElement? {
         for item in items {
             let title = copyString(item, attribute: kAXTitleAttribute as String)?.lowercased() ?? ""
-            if lowered.contains(title) {
+            if loweredTitles.contains(title) {
                 return item
             }
+            guard remainingDepth > 0 else { continue }
             let children = copyElements(item, attribute: kAXChildrenAttribute as String)
-            if let nested = findMenuItem(in: children, titles: titles) {
+            if let nested = findMenuItem(in: children, loweredTitles: loweredTitles, remainingDepth: remainingDepth - 1) {
                 return nested
             }
         }

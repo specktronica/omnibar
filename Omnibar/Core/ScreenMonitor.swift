@@ -1,6 +1,40 @@
 import AppKit
 import Foundation
 
+nonisolated enum ScreenMonitorLogic: Sendable {
+    enum AutoHideDecision: Equatable, Sendable {
+        case show
+        case scheduleHide
+        case keep
+    }
+
+    static func desiredDisplayIDs(
+        allDisplayIDs: [CGDirectDisplayID],
+        mainDisplayID: CGDirectDisplayID?,
+        mainDisplayOnly: Bool
+    ) -> [CGDirectDisplayID] {
+        guard mainDisplayOnly else { return allDisplayIDs }
+        if let mainDisplayID, allDisplayIDs.contains(mainDisplayID) {
+            return [mainDisplayID]
+        }
+        return allDisplayIDs.first.map { [$0] } ?? []
+    }
+
+    static func autoHideDecision(
+        keepVisible: Bool,
+        isAutoHidden: Bool,
+        hasScheduledHide: Bool
+    ) -> AutoHideDecision {
+        if keepVisible {
+            return .show
+        }
+        if isAutoHidden || hasScheduledHide {
+            return .keep
+        }
+        return .scheduleHide
+    }
+}
+
 final class ScreenMonitor {
     static let shared = ScreenMonitor()
 
@@ -30,6 +64,8 @@ final class ScreenMonitor {
                         || name == NSWorkspace.didWakeNotification
                         || name == NSWorkspace.screensDidWakeNotification {
                         self?.rebuild(recreate: true)
+                    } else if name == .omnibarSettingsDidChange {
+                        self?.handleSettingsDidChange()
                     } else {
                         self?.apply()
                     }
@@ -38,6 +74,25 @@ final class ScreenMonitor {
             observers.append(token)
         }
         updateMouseMonitors()
+    }
+
+    private func handleSettingsDidChange() {
+        let wanted = Set(desiredScreens().map(\.displayID))
+        if wanted != Set(panels.keys) {
+            rebuild(recreate: false)
+        } else {
+            apply()
+        }
+    }
+
+    private func desiredScreens() -> [NSScreen] {
+        let screens = NSScreen.screens
+        let wanted = Set(ScreenMonitorLogic.desiredDisplayIDs(
+            allDisplayIDs: screens.map(\.displayID),
+            mainDisplayID: NSScreen.main?.displayID,
+            mainDisplayOnly: SettingsStore.shared.settings.mainDisplayOnly
+        ))
+        return screens.filter { wanted.contains($0.displayID) }
     }
 
     func stop() {
@@ -110,13 +165,7 @@ final class ScreenMonitor {
             panels.values.forEach { $0.close() }
             panels.removeAll()
         }
-        let settings = SettingsStore.shared.settings
-        let screens: [NSScreen]
-        if settings.mainDisplayOnly {
-            screens = [NSScreen.main ?? NSScreen.screens.first].compactMap { $0 }
-        } else {
-            screens = NSScreen.screens
-        }
+        let screens = desiredScreens()
         let wanted = Set(screens.map(\.displayID))
         for id in panels.keys where !wanted.contains(id) {
             panels[id]?.close()
@@ -192,8 +241,9 @@ final class ScreenMonitor {
     }
 
     private func scheduleHide(_ panel: TaskbarPanel, id: CGDirectDisplayID) {
-        cancelScheduledHide(for: id)
-        let work = DispatchWorkItem { [weak panel] in
+        guard hideWork[id] == nil else { return }
+        let work = DispatchWorkItem { [weak self, weak panel] in
+            self?.hideWork[id] = nil
             guard let panel, !panel.isStartMenuVisible else { return }
             panel.setAutoHidden(true)
         }
@@ -226,11 +276,19 @@ final class ScreenMonitor {
             let hot = CGRect(x: bar.minX, y: screen.frame.minY, width: bar.width, height: 3)
             let inHot = hot.contains(cursor)
             // An open menu keeps its bar on screen. Hiding would dismiss the menu.
-            if inPanel || inRelated || inHot || panel.isStartMenuVisible {
+            let keepVisible = inPanel || inRelated || inHot || panel.isStartMenuVisible
+            switch ScreenMonitorLogic.autoHideDecision(
+                keepVisible: keepVisible,
+                isAutoHidden: panel.isAutoHidden,
+                hasScheduledHide: hideWork[id] != nil
+            ) {
+            case .show:
                 cancelScheduledHide(for: id)
                 panel.setAutoHidden(false)
-            } else {
+            case .scheduleHide:
                 scheduleHide(panel, id: id)
+            case .keep:
+                break
             }
         }
     }

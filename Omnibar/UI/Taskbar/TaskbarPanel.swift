@@ -11,7 +11,7 @@ final class TaskbarPanel: NSPanel {
     private let thumbnail = ThumbnailPopover()
     private var hoverWork: DispatchWorkItem?
     private var dismissWork: DispatchWorkItem?
-    private var autoHidden = false
+    private(set) var isAutoHidden = false
     private(set) var isSuppressed = false
     private var hoverItem: TaskItem?
     nonisolated(unsafe) private var otherMouseMonitor: Any?
@@ -74,7 +74,7 @@ final class TaskbarPanel: NSPanel {
     override func close() {
         removeOtherMouseMonitor()
         cancelThumbnail(immediately: true, restoreFocus: false)
-        startMenu.dismiss()
+        startMenu.close()
         super.close()
     }
 
@@ -107,13 +107,14 @@ final class TaskbarPanel: NSPanel {
             orderOut(nil)
             startMenu.dismiss()
             cancelThumbnail(immediately: true, restoreFocus: false)
-        } else if !autoHidden {
+        } else if !isAutoHidden {
             orderFrontRegardless()
         }
     }
 
     func setAutoHidden(_ hidden: Bool) {
-        autoHidden = hidden
+        guard isAutoHidden != hidden else { return }
+        isAutoHidden = hidden
         layoutBar()
         if hidden {
             startMenu.dismiss()
@@ -163,7 +164,7 @@ final class TaskbarPanel: NSPanel {
         let settings = SettingsStore.shared.settings
         let height = CGFloat(settings.taskbarHeight)
         var frame = ScreenGeometry.taskbarFrame(on: currentScreen, height: height)
-        if autoHidden && settings.autoHide && !isSuppressed {
+        if isAutoHidden && settings.autoHide && !isSuppressed {
             frame.origin.y = currentScreen.frame.minY - height + 2
         }
         if self.frame != frame {
@@ -305,7 +306,7 @@ final class TaskbarPanel: NSPanel {
             cancelThumbnail(immediately: false)
             return
         }
-        guard isVisible, !isSuppressed, !autoHidden, !startMenu.isVisible, !taskbarView.isDragging else {
+        guard isVisible, !isSuppressed, !isAutoHidden, !startMenu.isVisible, !taskbarView.isDragging else {
             cancelThumbnail(immediately: true, restoreFocus: false)
             return
         }
@@ -350,7 +351,7 @@ final class TaskbarPanel: NSPanel {
 
     private func showThumbnail(forItemID itemID: String, expectedFrontPID: pid_t?, expectedSpace: UInt64?) {
         hoverWork = nil
-        guard isVisible, !isSuppressed, !autoHidden, !startMenu.isVisible, !taskbarView.isDragging else {
+        guard isVisible, !isSuppressed, !isAutoHidden, !startMenu.isVisible, !taskbarView.isDragging else {
             hoverItem = nil
             return
         }

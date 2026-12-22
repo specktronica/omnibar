@@ -4,8 +4,10 @@ import SwiftUI
 enum OnboardingWindow {
     static var isShowing = false
 
+    private static let pollOwner = "onboarding"
     private static var controller: NSWindowController?
     private static let windowDelegate = OnboardingWindowDelegate()
+    private static var grantObserver: NSObjectProtocol?
     private static var suppressReopen = false
     private static var reopenSuppressWork: DispatchWorkItem?
 
@@ -13,32 +15,51 @@ enum OnboardingWindow {
 
     static func show() {
         isShowing = true
-        PermissionsManager.shared.startPolling()
-        NSApp.setActivationPolicy(.regular)
+        PermissionsManager.shared.startPolling(owner: pollOwner)
+        PermissionsManager.shared.refreshConflictingCopy()
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         windowDelegate.startObservingSystemSettings()
+        startObservingPermissionGrants()
         if controller == nil {
-            let hosting = NSHostingController(rootView: PermissionsView())
-            let window = NSWindow(contentViewController: hosting)
-            window.title = "Omnibar"
-            window.styleMask = [.titled, .closable]
-            applyContentSize(window)
-            window.center()
-            window.isReleasedWhenClosed = false
-            window.hidesOnDeactivate = false
-            window.canHide = false
+            let window = makeWindow()
             window.delegate = windowDelegate
             controller = NSWindowController(window: window)
+        } else {
+            controller?.window?.canHide = false
         }
         reveal()
     }
 
+    static func makeWindow() -> NSWindow {
+        let hosting = NSHostingController(rootView: PermissionsView())
+        hosting.sizingOptions = [.preferredContentSize]
+        let fitting = hosting.sizeThatFits(
+            in: NSSize(width: OnboardingLogic.windowWidth, height: CGFloat.greatestFiniteMagnitude)
+        )
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "Omnibar Setup"
+        window.styleMask = [.titled, .closable]
+        window.setContentSize(NSSize(
+            width: max(OnboardingLogic.windowWidth, ceil(fitting.width)),
+            height: max(1, ceil(fitting.height))
+        ))
+        window.isReleasedWhenClosed = false
+        window.hidesOnDeactivate = false
+        window.canHide = false
+        window.center()
+        return window
+    }
+
     static func reveal() {
         guard isShowing, let window = controller?.window else { return }
-        PermissionsManager.shared.refreshConflictingCopy()
         if NSApp.isHidden {
             NSApp.unhide(nil)
         }
-        NSApp.setActivationPolicy(.regular)
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
         controller?.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         if !NSApp.isActive {
@@ -49,17 +70,6 @@ enum OnboardingWindow {
         // makeKeyAndOrderFront keeps an inactive app's window behind the active
         // app, so force it above other apps' windows as the last step.
         window.orderFrontRegardless()
-        applyContentSize(window)
-        PermissionsManager.shared.refresh()
-    }
-
-    private static func applyContentSize(_ window: NSWindow) {
-        let presentation = OnboardingLogic.presentation(
-            accessibilityTrusted: PermissionsManager.shared.accessibilityTrusted,
-            screenRecording: PermissionsManager.shared.screenRecordingAccess,
-            conflictingCopyURL: PermissionsManager.shared.conflictingCopyURL
-        )
-        window.setContentSize(NSSize(width: OnboardingLogic.windowWidth, height: presentation.windowHeight))
     }
 
     static func dismiss() {
@@ -71,14 +81,39 @@ enum OnboardingWindow {
     static func finish() {
         guard isShowing else { return }
         isShowing = false
-        PermissionsManager.shared.stopPolling()
+        windowDelegate.stopObservingSystemSettings()
+        stopObservingPermissionGrants()
+        PermissionsManager.shared.stopPolling(owner: pollOwner)
         beginReopenSuppression()
-        NSApp.setActivationPolicy(.accessory)
+        if !AppRelaunch.isInProgress && NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
         if OnboardingLogic.shouldPostPermissionsDidChange(
             relaunchInProgress: AppRelaunch.isInProgress,
             accessibilityTrusted: PermissionsManager.shared.accessibilityTrusted
         ) {
             NotificationCenter.default.post(name: .omnibarPermissionsDidChange, object: nil)
+        }
+    }
+
+    private static func startObservingPermissionGrants() {
+        guard grantObserver == nil else { return }
+        grantObserver = NotificationCenter.default.addObserver(
+            forName: .omnibarPermissionsDidGrant,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                guard isShowing else { return }
+                reveal()
+            }
+        }
+    }
+
+    private static func stopObservingPermissionGrants() {
+        if let grantObserver {
+            NotificationCenter.default.removeObserver(grantObserver)
+            self.grantObserver = nil
         }
     }
 
@@ -92,6 +127,7 @@ enum OnboardingWindow {
 
     static func handleSystemSettingsDidQuit() {
         guard isShowing else { return }
+        PermissionsManager.shared.refresh()
         reveal()
     }
 }
@@ -106,9 +142,8 @@ private final class OnboardingWindowDelegate: NSObject, NSWindowDelegate {
     func startObservingSystemSettings() {
         guard workspaceTokens.isEmpty else { return }
         let nc = NSWorkspace.shared.notificationCenter
-        // Losing focus only triggers a permission re-check. Activating Omnibar
-        // on every deactivate would steal focus when the user switches to an
-        // unrelated app. Quitting System Settings brings the window back.
+        // Losing focus triggers a permission re-check (and auto-reveals if a
+        // grant was captured). Quitting System Settings brings the window back.
         let handlers: [(Notification.Name, @MainActor () -> Void)] = [
             (NSWorkspace.didDeactivateApplicationNotification, { PermissionsManager.shared.refresh() }),
             (NSWorkspace.didTerminateApplicationNotification, { OnboardingWindow.handleSystemSettingsDidQuit() })
@@ -124,6 +159,14 @@ private final class OnboardingWindowDelegate: NSObject, NSWindowDelegate {
             }
             workspaceTokens.append(token)
         }
+    }
+
+    func stopObservingSystemSettings() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for token in workspaceTokens {
+            nc.removeObserver(token)
+        }
+        workspaceTokens.removeAll()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -142,80 +185,28 @@ struct PermissionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Welcome to Omnibar")
-                .font(.title2.bold())
-            Text("Omnibar is a sensible taskbar for macOS. Accessibility is required to list and switch windows. Screen Recording is optional and only used for live hover thumbnails.")
-                .foregroundStyle(.secondary)
+            header
+
             if let conflict = permissions.conflictingCopyURL {
-                HStack(alignment: .top) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.yellow)
-                        .font(.title3)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Another copy of Omnibar is installed at \(conflict.path). macOS applies Accessibility and Screen Recording grants to that copy. Move it to the Trash or quit and use it instead.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Button("Show in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([conflict])
-                        }
-                    }
-                }
+                conflictBanner(conflict)
             }
-            permissionRow(
-                title: "Accessibility",
-                subtitle: "Required to read window titles and raise, minimize, or close windows.",
-                granted: presentation.accessibilityGranted,
-                showsAction: presentation.accessibilityShowsEnable,
-                actionTitle: "Enable Accessibility"
-            ) {
-                _ = PermissionsManager.shared.promptAccessibility()
+
+            VStack(spacing: 10) {
+                accessibilityCard
+                screenRecordingCard
+                dockPreferenceCard
             }
-            permissionRow(
-                title: "Screen Recording",
-                subtitle: presentation.screenRecordingSubtitle,
-                granted: presentation.screenRecordingGranted,
-                showsAction: presentation.screenRecordingShowsEnable,
-                actionTitle: "Enable Screen Recording"
-            ) {
-                _ = PermissionsManager.shared.promptScreenRecording()
-            }
-            HStack(alignment: .top) {
-                Image(systemName: store.settings.moveDockToRight ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(store.settings.moveDockToRight ? .green : .secondary)
-                    .font(.title3)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Hide the Dock on the right").font(.headline)
-                    Text("Moves the system Dock to the right edge as a vertical Dock and hides it while Omnibar is running. The previous position is restored when you quit.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("Hide the Dock on the right", isOn: $store.settings.moveDockToRight)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            }
-            Spacer()
-            HStack {
-                Spacer()
-                Button(presentation.primaryTitle) {
-                    switch presentation.primaryAction {
-                    case .relaunch:
-                        AppRelaunch.perform()
-                    case .dismiss:
-                        OnboardingWindow.dismiss()
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!presentation.primaryEnabled)
-            }
+
+            Divider()
+
+            footer
         }
-        .padding(24)
-        .frame(width: OnboardingLogic.windowWidth, height: presentation.contentHeight)
+        .padding(22)
+        .frame(width: OnboardingLogic.windowWidth)
+        .fixedSize(horizontal: false, vertical: true)
+        .animation(.easeInOut(duration: 0.2), value: presentation)
+        .animation(.easeInOut(duration: 0.2), value: permissions.conflictingCopyURL)
         .onAppear {
-            PermissionsManager.shared.refreshConflictingCopy()
-            PermissionsManager.shared.refresh()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             PermissionsManager.shared.refreshConflictingCopy()
             PermissionsManager.shared.refresh()
         }
@@ -225,31 +216,278 @@ struct PermissionsView: View {
         OnboardingLogic.presentation(
             accessibilityTrusted: permissions.accessibilityTrusted,
             screenRecording: permissions.screenRecordingAccess,
-            conflictingCopyURL: permissions.conflictingCopyURL
+            conflictingCopyURL: permissions.conflictingCopyURL,
+            hasPromptedAccessibility: permissions.hasPromptedAccessibility,
+            hasPromptedScreenRecording: permissions.hasPromptedScreenRecording
         )
     }
 
+    private var header: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(nsImage: BrandIcon.image(pointSize: 44, palette: store.settings.startLogo))
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Welcome to Omnibar")
+                    .font(.title2.bold())
+                Text("Grant Accessibility so Omnibar can list and switch windows. Screen Recording is optional.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func conflictBanner(_ conflict: URL) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .font(.title3)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Another copy of Omnibar is installed")
+                    .font(.subheadline.weight(.semibold))
+                Text("macOS applies permission grants to \(conflict.path). Move that copy to the Trash or quit and use it instead.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([conflict])
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 1)
+        )
+    }
+
+    private var accessibilityCard: some View {
+        permissionCard(
+            title: "Accessibility",
+            subtitle: "Required to read window titles and raise, minimize, tile, or close windows.",
+            badge: presentation.accessibilityBadge,
+            granted: presentation.accessibilityGranted,
+            showsAction: presentation.accessibilityShowsEnable,
+            actionTitle: presentation.accessibilityActionTitle,
+            prominentAction: !permissions.hasPromptedAccessibility,
+            action: {
+                _ = PermissionsManager.shared.promptAccessibility()
+            }
+        ) {
+            if presentation.showsAccessibilityHelp {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Click “Open System Settings” in the prompt, then turn on Omnibar.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("Already turned on? Remove Omnibar with “−” in Accessibility settings, then click Enable or add it again.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private var screenRecordingCard: some View {
+        permissionCard(
+            title: "Screen Recording",
+            subtitle: presentation.screenRecordingSubtitle,
+            badge: presentation.screenRecordingBadge,
+            granted: presentation.screenRecordingGranted,
+            showsAction: presentation.screenRecordingShowsEnable,
+            actionTitle: presentation.screenRecordingActionTitle,
+            prominentAction: false,
+            action: {
+                _ = PermissionsManager.shared.promptScreenRecording()
+            }
+        ) {
+            if presentation.showsScreenRecordingRestartFallback {
+                HStack(spacing: 8) {
+                    Text("Turned it on and clicked “Later”?")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Restart to Apply") {
+                        AppRelaunch.perform()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                }
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    private var dockPreferenceCard: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: store.settings.moveDockToRight ? "dock.arrow.down.rectangle" : "menubar.dock.rectangle")
+                .foregroundStyle(store.settings.moveDockToRight ? Color.accentColor : Color.secondary)
+                .font(.title3)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Hide the Dock on the right")
+                    .font(.headline)
+                Text("Moves the macOS Dock to the right edge and hides it while Omnibar runs. Restored when you quit.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Toggle("Hide the Dock on the right", isOn: $store.settings.moveDockToRight)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        }
+        .padding(12)
+        .background(cardBackground(highlighted: false))
+        .overlay(cardBorder(highlighted: false))
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            if !presentation.accessibilityGranted {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Waiting for Accessibility…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Button("Check Now") {
+                    PermissionsManager.shared.refreshConflictingCopy()
+                    PermissionsManager.shared.refresh()
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+            } else if presentation.screenRecordingNeedsRestart {
+                Label("Restart to finish enabling thumbnails", systemImage: "arrow.clockwise.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Label("Ready to start", systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(presentation.primaryTitle) {
+                switch presentation.primaryAction {
+                case .relaunch:
+                    AppRelaunch.perform()
+                case .dismiss:
+                    OnboardingWindow.dismiss()
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+            .disabled(!presentation.primaryEnabled)
+        }
+    }
+
     @ViewBuilder
-    private func permissionRow(
+    private func permissionCard<Extra: View>(
         title: String,
         subtitle: String,
+        badge: OnboardingLogic.PermissionBadge,
         granted: Bool,
         showsAction: Bool,
         actionTitle: String,
-        action: @escaping () -> Void
+        prominentAction: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder extra: () -> Extra
     ) -> some View {
-        HStack(alignment: .top) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(granted ? .green : .secondary)
-                .font(.title3)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 12) {
+                statusIcon(granted: granted, badge: badge)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(.headline)
+                        badgePill(badge)
+                    }
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                if showsAction {
+                    if prominentAction {
+                        Button(actionTitle, action: action)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                    } else {
+                        Button(actionTitle, action: action)
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                    }
+                }
             }
-            Spacer()
-            if showsAction {
-                Button(actionTitle, action: action)
-            }
+            extra()
+                .padding(.leading, 36)
         }
+        .padding(12)
+        .background(cardBackground(highlighted: granted))
+        .overlay(cardBorder(highlighted: granted))
+    }
+
+    @ViewBuilder
+    private func statusIcon(granted: Bool, badge: OnboardingLogic.PermissionBadge) -> some View {
+        if granted {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .font(.title3)
+        } else if badge == .waiting {
+            ProgressView()
+                .controlSize(.small)
+        } else {
+            Image(systemName: "circle")
+                .foregroundStyle(.secondary)
+                .font(.title3)
+        }
+    }
+
+    @ViewBuilder
+    private func badgePill(_ badge: OnboardingLogic.PermissionBadge) -> some View {
+        let spec: (text: String, color: Color) = switch badge {
+        case .required: ("Required", .orange)
+        case .optional: ("Optional", .secondary)
+        case .waiting: ("Listening", .accentColor)
+        case .granted: ("Granted", .green)
+        case .restartRequired: ("Restart required", .orange)
+        }
+        Text(spec.text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(spec.color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                Capsule()
+                    .fill(spec.color.opacity(0.14))
+            )
+    }
+
+    private func cardBackground(highlighted: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(highlighted ? Color.green.opacity(0.06) : Color.primary.opacity(0.04))
+    }
+
+    private func cardBorder(highlighted: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(
+                highlighted ? Color.green.opacity(0.28) : Color.primary.opacity(0.10),
+                lineWidth: 1
+            )
     }
 }

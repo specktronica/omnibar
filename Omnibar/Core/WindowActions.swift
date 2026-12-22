@@ -189,11 +189,20 @@ enum WindowActions {
     static func newWindow(pid: pid_t?, bundleID: String?) {
         if let pid {
             activate(pid: pid)
-            if let item = AXBridge.findMenuItem(pid: pid, titles: ["New Window", "New Document", "New"]) {
-                AXBridge.press(item)
-                return
+            Task.detached(priority: .userInitiated) {
+                let pressed: Bool
+                if let item = AXBridge.findMenuItem(pid: pid, titles: ["New Window", "New Document", "New"]) {
+                    AXBridge.press(item)
+                    pressed = true
+                } else {
+                    pressed = false
+                }
+                if !pressed {
+                    await MainActor.run {
+                        postCommandN()
+                    }
+                }
             }
-            postCommandN()
             return
         }
         if let bundleID {

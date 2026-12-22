@@ -7,7 +7,7 @@ import Security
 /// the copy Launch Services resolves for the bundle ID, not necessarily the
 /// running binary.
 enum InstallConflict {
-    static func designatedRequirement(at url: URL) -> String? {
+    nonisolated static func designatedRequirement(at url: URL) -> String? {
         var staticCode: SecStaticCode?
         let createStatus = SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode)
         guard createStatus == errSecSuccess, let staticCode else { return nil }
@@ -23,7 +23,7 @@ enum InstallConflict {
     /// Returns `preferredURL` when it is a different copy with a different
     /// designated requirement. Same-path URLs and same-requirement copies
     /// (two Developer ID builds, App Translocation) are not a conflict.
-    static func resolve(
+    nonisolated static func resolve(
         ourURL: URL,
         preferredURL: URL?,
         ourRequirement: String?,
@@ -38,7 +38,7 @@ enum InstallConflict {
         return preferredURL
     }
 
-    private static func canonicalPath(_ url: URL) -> String {
+    nonisolated private static func canonicalPath(_ url: URL) -> String {
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
         if path.count > 1, path.hasSuffix("/") {
             return String(path.dropLast())
@@ -51,7 +51,11 @@ enum InstallConflict {
         let preferredURL = NSWorkspace.shared.urlForApplication(
             withBundleIdentifier: Bundle.main.bundleIdentifier ?? "io.specktronica.omnibar"
         )
-        return resolve(
+        return detect(ourURL: ourURL, preferredURL: preferredURL)
+    }
+
+    nonisolated static func detect(ourURL: URL, preferredURL: URL?) -> URL? {
+        resolve(
             ourURL: ourURL,
             preferredURL: preferredURL,
             ourRequirement: designatedRequirement(at: ourURL),

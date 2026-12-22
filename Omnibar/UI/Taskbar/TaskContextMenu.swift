@@ -137,7 +137,6 @@ enum TaskContextMenu {
 
         @objc func reset() {
             SettingsStore.shared.resetToDefaults()
-            DockManager.shared.revertIfNeeded()
         }
 
         @objc func quitOmnibar() {

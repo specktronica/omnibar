@@ -6,9 +6,9 @@ Apps whose last window was closed disappear from the window list even if the app
 
 ## First launch
 
-If Accessibility is not granted, an onboarding window appears. Continue stays disabled until Accessibility is on. The taskbar appears only after you click Continue (or close the window). Screen Recording and “Hide the Dock on the right” are optional on that screen. Granting Screen Recording in this session does not enable live thumbnails until Omnibar relaunches: the row marks as granted, the primary button becomes Restart (that button is enabled even if Accessibility is still off), and Enable Screen Recording stays available until the new process starts.
+If Accessibility is not granted, an onboarding window appears. Clicking **Enable** on Accessibility registers Omnibar in System Settings and shows macOS’s system prompt; subsequent clicks open **Privacy & Security → Accessibility** directly. When Accessibility (or Screen Recording) is granted, the onboarding window automatically comes back to the front. Continue stays disabled until Accessibility is on. The taskbar and **Hide the Dock on the right** apply only after you click Continue (or close the window once Accessibility is granted). Screen Recording and “Hide the Dock on the right” are optional on that screen. Granting Screen Recording in this session does not enable live thumbnails until Omnibar relaunches: the row marks as granted, the primary button becomes **Restart** (or **Restart & Start** once Accessibility is also granted), and **Open Settings** stays available until the new process starts. If you close onboarding before granting Accessibility, reopen Omnibar or pick **Permissions Setup…** from the menu bar extra to return to it.
 
-After that, Omnibar lives in the menu bar. The extra’s menu is **Settings…** (⌘,), **Tip Omnibar…**, and **Quit Omnibar** (⌘Q). **Tip Omnibar…** opens the Ko-fi page in a browser. Clicking the app again while it is already running opens Settings, as long as Accessibility is granted.
+After that, Omnibar lives in the menu bar. The extra’s menu is **Settings…** (⌘,), **Tip Omnibar…**, and **Quit Omnibar** (⌘Q), plus **Permissions Setup…** when Accessibility is still needed or **Restart to Enable Thumbnails** when Screen Recording is awaiting a restart. **Tip Omnibar…** opens the Ko-fi page in a browser. Clicking the app again while it is already running opens Settings when Accessibility is granted, or returns to onboarding when it is not.
 
 ## Taskbar
 
@@ -102,7 +102,7 @@ Open from the menu extra, the taskbar **Taskbar → Settings…** item, or by re
 | Advanced | Window-list poll interval, overlap-resize skip list, reset to defaults |
 | About | Version, Tip on Ko-fi, copy Bitcoin and Ethereum addresses |
 
-Reset to defaults restores `AppSettings.default` except **Launch at login**, which is left as-is. It also reverts Dock changes Omnibar made and clears in-session tile order.
+Reset to defaults restores `AppSettings.default` except **Launch at login**, which is left as-is. It also syncs the Dock to the restored default and clears in-session tile order.
 
 ### Defaults
 

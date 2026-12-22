@@ -183,3 +183,78 @@ final class AppRelaunchTests: XCTestCase {
         XCTAssertFalse(script.contains("open -n"))
     }
 }
+
+@MainActor
+final class AccessibilityProbeTests: XCTestCase {
+    func testCandidatePIDsPrioritizesSystemAppsAndFiltersInvalid() {
+        let apps: [AccessibilityProbe.AppSnapshot] = [
+            .init(pid: 10, bundleID: "com.thirdparty.app", isRegular: true, isTerminated: false),
+            .init(pid: 42, bundleID: "io.specktronica.omnibar", isRegular: true, isTerminated: false),
+            .init(pid: 0, bundleID: "com.apple.finder", isRegular: true, isTerminated: false),
+            .init(pid: 20, bundleID: "com.apple.dock", isRegular: false, isTerminated: false),
+            .init(pid: 30, bundleID: "com.apple.finder", isRegular: true, isTerminated: false),
+            .init(pid: 35, bundleID: "com.apple.systempreferences", isRegular: true, isTerminated: false),
+            .init(pid: 50, bundleID: "com.terminated.app", isRegular: true, isTerminated: true),
+            .init(pid: 60, bundleID: "com.helper.agent", isRegular: false, isTerminated: false),
+            .init(pid: 30, bundleID: "com.apple.finder", isRegular: true, isTerminated: false),
+        ]
+        let pids = AccessibilityProbe.candidatePIDs(runningApps: apps, selfPID: 42)
+        XCTAssertEqual(pids, [30, 35, 20, 10])
+    }
+
+    func testCanInspectAnyShortCircuitsOnAPIDisabled() {
+        var probed: [pid_t] = []
+        let trusted = AccessibilityProbe.canInspectAny(pids: [1, 2, 3]) { pid in
+            probed.append(pid)
+            return .apiDisabled
+        }
+        XCTAssertFalse(trusted)
+        XCTAssertEqual(probed, [1])
+    }
+
+    func testCanInspectAnyFallsThroughTransientErrorsToSucceedingApp() {
+        var probed: [pid_t] = []
+        let trusted = AccessibilityProbe.canInspectAny(pids: [1, 2, 3]) { pid in
+            probed.append(pid)
+            return pid == 2 ? .success : .cannotComplete
+        }
+        XCTAssertTrue(trusted)
+        XCTAssertEqual(probed, [1, 2])
+    }
+
+    func testCanInspectAnyRespectsCandidateCap() {
+        var probed: [pid_t] = []
+        let pids = Array(1...12).map { pid_t($0) }
+        let trusted = AccessibilityProbe.canInspectAny(pids: pids) { pid in
+            probed.append(pid)
+            return .cannotComplete
+        }
+        XCTAssertFalse(trusted)
+        XCTAssertEqual(probed.count, AccessibilityProbe.maxCandidates)
+    }
+}
+
+@MainActor
+final class PermissionPromptPolicyTests: XCTestCase {
+    func testAccessibilityPromptsFirstThenOpensSettingsDirectly() {
+        XCTAssertEqual(
+            PermissionPromptPolicy.accessibilityAction(hasPrompted: false),
+            .requestSystemPrompt
+        )
+        XCTAssertEqual(
+            PermissionPromptPolicy.accessibilityAction(hasPrompted: true),
+            .openSystemSettings
+        )
+    }
+
+    func testScreenRecordingRequestsFirstThenOpensSettingsDirectly() {
+        XCTAssertEqual(
+            PermissionPromptPolicy.screenRecordingAction(hasPrompted: false),
+            .requestAndOpenSystemSettings
+        )
+        XCTAssertEqual(
+            PermissionPromptPolicy.screenRecordingAction(hasPrompted: true),
+            .openSystemSettings
+        )
+    }
+}

@@ -8,5 +8,6 @@ extension Notification.Name {
     static let omnibarCatalogDidChange = Notification.Name("omnibarCatalogDidChange")
     static let omnibarRequestSettings = Notification.Name("omnibarRequestSettings")
     static let omnibarPermissionsDidChange = Notification.Name("omnibarPermissionsDidChange")
+    static let omnibarPermissionsDidGrant = Notification.Name("omnibarPermissionsDidGrant")
     static let omnibarBadgesDidChange = Notification.Name("omnibarBadgesDidChange")
 }

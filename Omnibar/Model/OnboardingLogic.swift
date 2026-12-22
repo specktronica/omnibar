@@ -15,33 +15,43 @@ enum OnboardingLogic {
     enum ReopenAction: Equatable {
         case ignore
         case revealOnboarding
+        case showOnboarding
         case showSettings
-        case none
+    }
+
+    enum PermissionBadge: Equatable {
+        case required
+        case optional
+        case waiting
+        case granted
+        case restartRequired
     }
 
     struct Presentation: Equatable {
         var accessibilityGranted: Bool
         var accessibilityShowsEnable: Bool
+        var accessibilityBadge: PermissionBadge
+        var accessibilityActionTitle: String
+        var showsAccessibilityHelp: Bool
         var screenRecordingGranted: Bool
         var screenRecordingShowsEnable: Bool
         var screenRecordingNeedsRestart: Bool
+        var screenRecordingBadge: PermissionBadge
+        var screenRecordingActionTitle: String
         var screenRecordingSubtitle: String
+        var showsScreenRecordingRestartFallback: Bool
         var primaryTitle: String
         var primaryEnabled: Bool
         var primaryAction: PrimaryAction
         var showsConflictWarning: Bool
-        var windowHeight: CGFloat
-        var contentHeight: CGFloat
     }
 
-    static let windowWidth: CGFloat = 460
-    static let windowHeightDefault: CGFloat = 430
-    static let windowHeightWithConflict: CGFloat = 550
-    static let contentHeightDefault: CGFloat = 410
-    static let contentHeightWithConflict: CGFloat = 530
+    static let windowWidth: CGFloat = 480
 
     static let screenRecordingRestartSubtitle =
         "Granted. Restart Omnibar to enable live hover thumbnails."
+    static let screenRecordingTrustedSubtitle =
+        "Enabled. Live window thumbnails will appear on hover."
     static let screenRecordingOptionalSubtitle =
         "Optional. Enables live window thumbnails on hover."
 
@@ -52,27 +62,83 @@ enum OnboardingLogic {
     static func presentation(
         accessibilityTrusted: Bool,
         screenRecording: ScreenRecordingAccess,
-        conflictingCopyURL: URL?
+        conflictingCopyURL: URL?,
+        hasPromptedAccessibility: Bool = false,
+        hasPromptedScreenRecording: Bool = false
     ) -> Presentation {
         let needsRestart = screenRecording == .pendingRestart
         let trusted = screenRecording == .trusted
         let hasConflict = conflictingCopyURL != nil
+
+        let accessibilityBadge: PermissionBadge = if accessibilityTrusted {
+            .granted
+        } else if hasPromptedAccessibility {
+            .waiting
+        } else {
+            .required
+        }
+
+        let screenRecordingBadge: PermissionBadge = if trusted {
+            .granted
+        } else if needsRestart {
+            .restartRequired
+        } else if hasPromptedScreenRecording {
+            .waiting
+        } else {
+            .optional
+        }
+
+        let screenRecordingSubtitle: String = switch screenRecording {
+        case .trusted: screenRecordingTrustedSubtitle
+        case .pendingRestart: screenRecordingRestartSubtitle
+        case .denied: screenRecordingOptionalSubtitle
+        }
+
+        let screenRecordingActionTitle: String = if needsRestart || hasPromptedScreenRecording {
+            "Open Settings"
+        } else {
+            "Enable"
+        }
+
+        let primaryTitle: String = if needsRestart {
+            accessibilityTrusted ? "Restart & Start" : "Restart"
+        } else {
+            "Continue"
+        }
+
         return Presentation(
             accessibilityGranted: accessibilityTrusted,
             accessibilityShowsEnable: !accessibilityTrusted,
+            accessibilityBadge: accessibilityBadge,
+            accessibilityActionTitle: hasPromptedAccessibility ? "Open Settings" : "Enable",
+            showsAccessibilityHelp: !accessibilityTrusted && hasPromptedAccessibility,
             screenRecordingGranted: trusted || needsRestart,
             screenRecordingShowsEnable: !trusted,
             screenRecordingNeedsRestart: needsRestart,
-            screenRecordingSubtitle: needsRestart
-                ? screenRecordingRestartSubtitle
-                : screenRecordingOptionalSubtitle,
-            primaryTitle: needsRestart ? "Restart" : "Continue",
+            screenRecordingBadge: screenRecordingBadge,
+            screenRecordingActionTitle: screenRecordingActionTitle,
+            screenRecordingSubtitle: screenRecordingSubtitle,
+            showsScreenRecordingRestartFallback: screenRecording == .denied && hasPromptedScreenRecording,
+            primaryTitle: primaryTitle,
             primaryEnabled: needsRestart || accessibilityTrusted,
             primaryAction: needsRestart ? .relaunch : .dismiss,
-            showsConflictWarning: hasConflict,
-            windowHeight: hasConflict ? windowHeightWithConflict : windowHeightDefault,
-            contentHeight: hasConflict ? contentHeightWithConflict : contentHeightDefault
+            showsConflictWarning: hasConflict
         )
+    }
+
+    static func shouldAutoRevealOnboarding(
+        previousAccessibility: Bool,
+        newAccessibility: Bool,
+        previousScreenRecording: ScreenRecordingAccess,
+        newScreenRecording: ScreenRecordingAccess
+    ) -> Bool {
+        if !previousAccessibility && newAccessibility {
+            return true
+        }
+        if previousScreenRecording == .denied && newScreenRecording != .denied {
+            return true
+        }
+        return false
     }
 
     static func shouldStartTaskbar(
@@ -99,7 +165,7 @@ enum OnboardingLogic {
         if suppressReopen { return .ignore }
         if onboardingShowing { return .revealOnboarding }
         if accessibilityTrusted { return .showSettings }
-        return .none
+        return .showOnboarding
     }
 
     static func sessionAccess(

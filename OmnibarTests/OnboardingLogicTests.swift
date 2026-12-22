@@ -31,25 +31,56 @@ final class OnboardingLogicTests: XCTestCase {
         )
         XCTAssertFalse(ui.accessibilityGranted)
         XCTAssertTrue(ui.accessibilityShowsEnable)
+        XCTAssertEqual(ui.accessibilityBadge, .required)
+        XCTAssertEqual(ui.accessibilityActionTitle, "Enable")
+        XCTAssertFalse(ui.showsAccessibilityHelp)
         XCTAssertFalse(ui.screenRecordingGranted)
         XCTAssertTrue(ui.screenRecordingShowsEnable)
+        XCTAssertEqual(ui.screenRecordingBadge, .optional)
+        XCTAssertEqual(ui.screenRecordingActionTitle, "Enable")
         XCTAssertEqual(ui.screenRecordingSubtitle, OnboardingLogic.screenRecordingOptionalSubtitle)
+        XCTAssertFalse(ui.showsScreenRecordingRestartFallback)
         XCTAssertEqual(ui.primaryTitle, "Continue")
         XCTAssertFalse(ui.primaryEnabled)
         XCTAssertEqual(ui.primaryAction, .dismiss)
         XCTAssertFalse(ui.showsConflictWarning)
-        XCTAssertEqual(ui.windowHeight, OnboardingLogic.windowHeightDefault)
-        XCTAssertEqual(ui.contentHeight, OnboardingLogic.contentHeightDefault)
+    }
+
+    func testPromptedAccessibilityShowsWaitingHelpAndOpenSettings() {
+        let ui = OnboardingLogic.presentation(
+            accessibilityTrusted: false,
+            screenRecording: .denied,
+            conflictingCopyURL: nil,
+            hasPromptedAccessibility: true
+        )
+        XCTAssertEqual(ui.accessibilityBadge, .waiting)
+        XCTAssertEqual(ui.accessibilityActionTitle, "Open Settings")
+        XCTAssertTrue(ui.showsAccessibilityHelp)
+    }
+
+    func testPromptedScreenRecordingShowsWaitingAndRestartFallback() {
+        let ui = OnboardingLogic.presentation(
+            accessibilityTrusted: true,
+            screenRecording: .denied,
+            conflictingCopyURL: nil,
+            hasPromptedScreenRecording: true
+        )
+        XCTAssertEqual(ui.screenRecordingBadge, .waiting)
+        XCTAssertEqual(ui.screenRecordingActionTitle, "Open Settings")
+        XCTAssertTrue(ui.showsScreenRecordingRestartFallback)
     }
 
     func testWelcomeContinueEnabledWhenAccessibilityGrantedAndScreenRecordingDenied() {
         let ui = OnboardingLogic.presentation(
             accessibilityTrusted: true,
             screenRecording: .denied,
-            conflictingCopyURL: nil
+            conflictingCopyURL: nil,
+            hasPromptedAccessibility: true
         )
         XCTAssertTrue(ui.accessibilityGranted)
         XCTAssertFalse(ui.accessibilityShowsEnable)
+        XCTAssertEqual(ui.accessibilityBadge, .granted)
+        XCTAssertFalse(ui.showsAccessibilityHelp)
         XCTAssertTrue(ui.screenRecordingShowsEnable)
         XCTAssertEqual(ui.primaryTitle, "Continue")
         XCTAssertTrue(ui.primaryEnabled)
@@ -60,23 +91,27 @@ final class OnboardingLogicTests: XCTestCase {
         let ui = OnboardingLogic.presentation(
             accessibilityTrusted: false,
             screenRecording: .pendingRestart,
-            conflictingCopyURL: nil
+            conflictingCopyURL: nil,
+            hasPromptedScreenRecording: true
         )
         XCTAssertTrue(ui.screenRecordingGranted)
         XCTAssertTrue(ui.screenRecordingShowsEnable)
+        XCTAssertEqual(ui.screenRecordingBadge, .restartRequired)
+        XCTAssertEqual(ui.screenRecordingActionTitle, "Open Settings")
         XCTAssertEqual(ui.screenRecordingSubtitle, OnboardingLogic.screenRecordingRestartSubtitle)
+        XCTAssertFalse(ui.showsScreenRecordingRestartFallback)
         XCTAssertEqual(ui.primaryTitle, "Restart")
         XCTAssertTrue(ui.primaryEnabled)
         XCTAssertEqual(ui.primaryAction, .relaunch)
     }
 
-    func testWelcomeRestartWhenScreenRecordingPendingWithAccessibility() {
+    func testWelcomeRestartAndStartWhenScreenRecordingPendingWithAccessibility() {
         let ui = OnboardingLogic.presentation(
             accessibilityTrusted: true,
             screenRecording: .pendingRestart,
             conflictingCopyURL: nil
         )
-        XCTAssertEqual(ui.primaryTitle, "Restart")
+        XCTAssertEqual(ui.primaryTitle, "Restart & Start")
         XCTAssertTrue(ui.primaryEnabled)
         XCTAssertEqual(ui.primaryAction, .relaunch)
     }
@@ -85,10 +120,14 @@ final class OnboardingLogicTests: XCTestCase {
         let ui = OnboardingLogic.presentation(
             accessibilityTrusted: false,
             screenRecording: .trusted,
-            conflictingCopyURL: nil
+            conflictingCopyURL: nil,
+            hasPromptedScreenRecording: true
         )
         XCTAssertTrue(ui.screenRecordingGranted)
         XCTAssertFalse(ui.screenRecordingShowsEnable)
+        XCTAssertEqual(ui.screenRecordingBadge, .granted)
+        XCTAssertEqual(ui.screenRecordingSubtitle, OnboardingLogic.screenRecordingTrustedSubtitle)
+        XCTAssertFalse(ui.showsScreenRecordingRestartFallback)
         XCTAssertEqual(ui.primaryTitle, "Continue")
         XCTAssertFalse(ui.primaryEnabled)
         XCTAssertEqual(ui.primaryAction, .dismiss)
@@ -101,10 +140,51 @@ final class OnboardingLogicTests: XCTestCase {
             conflictingCopyURL: cask
         )
         XCTAssertTrue(ui.showsConflictWarning)
-        XCTAssertEqual(ui.windowHeight, OnboardingLogic.windowHeightWithConflict)
-        XCTAssertEqual(ui.contentHeight, OnboardingLogic.contentHeightWithConflict)
         XCTAssertFalse(ui.primaryEnabled)
         XCTAssertEqual(ui.primaryTitle, "Continue")
+    }
+
+    func testAutoRevealTriggersOnlyOnNewGrants() {
+        XCTAssertTrue(
+            OnboardingLogic.shouldAutoRevealOnboarding(
+                previousAccessibility: false,
+                newAccessibility: true,
+                previousScreenRecording: .denied,
+                newScreenRecording: .denied
+            )
+        )
+        XCTAssertTrue(
+            OnboardingLogic.shouldAutoRevealOnboarding(
+                previousAccessibility: true,
+                newAccessibility: true,
+                previousScreenRecording: .denied,
+                newScreenRecording: .pendingRestart
+            )
+        )
+        XCTAssertTrue(
+            OnboardingLogic.shouldAutoRevealOnboarding(
+                previousAccessibility: false,
+                newAccessibility: false,
+                previousScreenRecording: .denied,
+                newScreenRecording: .trusted
+            )
+        )
+        XCTAssertFalse(
+            OnboardingLogic.shouldAutoRevealOnboarding(
+                previousAccessibility: true,
+                newAccessibility: true,
+                previousScreenRecording: .pendingRestart,
+                newScreenRecording: .pendingRestart
+            )
+        )
+        XCTAssertFalse(
+            OnboardingLogic.shouldAutoRevealOnboarding(
+                previousAccessibility: true,
+                newAccessibility: false,
+                previousScreenRecording: .trusted,
+                newScreenRecording: .denied
+            )
+        )
     }
 
     func testMidSessionTitlesFlipToPendingRestartAndStayObserved() {
@@ -311,7 +391,14 @@ final class OnboardingLogicTests: XCTestCase {
                 onboardingShowing: false,
                 accessibilityTrusted: false
             ),
-            .none
+            .showOnboarding
         )
+    }
+
+    func testOnboardingWindowHasNonCollapsedInitialSize() {
+        let window = OnboardingWindow.makeWindow()
+        window.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(window.frame.width, OnboardingLogic.windowWidth)
+        XCTAssertGreaterThanOrEqual(window.contentLayoutRect.height, 300)
     }
 }

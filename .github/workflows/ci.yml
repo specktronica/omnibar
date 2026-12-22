@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tracked files for secrets
+        run: ./scripts/check-secrets.sh --tracked
+
+      - name: Install XcodeGen and generate project
+        run: ./scripts/bootstrap.sh
+
+      - name: Build and run unit tests
+        run: |
+          xcodebuild \
+            -project Omnibar.xcodeproj \
+            -scheme Omnibar \
+            -destination 'platform=macOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_STYLE=Manual \
+            test

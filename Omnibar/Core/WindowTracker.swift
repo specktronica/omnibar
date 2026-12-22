@@ -222,6 +222,7 @@ final class WindowTracker {
     }
 
     private func finishScan(_ result: ScanResult) {
+        guard isRunning else { return }
         lastScan = result
         elementCache = result.elements
         rebuildItems(from: result)

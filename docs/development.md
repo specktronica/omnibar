@@ -104,6 +104,12 @@ The app is not sandboxed. Empty entitlements plus Hardened Runtime is the local-
 ## Tests
 
 ```bash
+make test
+```
+
+Or run `xcodebuild` directly:
+
+```bash
 ./scripts/bootstrap.sh
 xcodebuild -project Omnibar.xcodeproj -scheme Omnibar -destination 'platform=macOS' test
 ```
@@ -111,8 +117,6 @@ xcodebuild -project Omnibar.xcodeproj -scheme Omnibar -destination 'platform=mac
 `OmnibarTests` is a unit-test bundle with `TEST_HOST` pointing at `Omnibar.app`. The test target must use the same development team as the app; ad-hoc signing the host fails with a Team ID mismatch on load.
 
 Tests are pure-logic only. There are no live Accessibility, hotkey, or event-monitor tests; tiling is covered through `TilingGeometryTests` (usable area, tile frames, keyboard cycle, coordinate conversion, Carbon flags) and the settings-decode tests. The Control+Option Start Menu chord is covered by `StartMenuShortcutTests`.
-
-There is no `make test` target.
 
 ## Project settings of note
 
