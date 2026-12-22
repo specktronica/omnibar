@@ -32,6 +32,141 @@ enum ThumbnailPaging {
     }
 }
 
+/// Tracks pointer position and expected frontmost application while a
+/// `ThumbnailPopover` is visible so the preview does not stay stuck when the
+/// pointer leaves (even if AppKit drops `mouseExited`) or focus moves elsewhere.
+nonisolated struct ThumbnailDismissState: Sendable {
+    enum Decision: Equatable, Sendable {
+        case keepOpen
+        case dismiss(restoreFocus: Bool)
+    }
+
+    private enum LastRegion: Sendable {
+        case anchor
+        case popover
+    }
+
+    static let leaveGraceDuration: TimeInterval = 0.2
+    static let selfActivationWindow: TimeInterval = 0.75
+
+    private(set) var popoverFrame: CGRect = .zero
+    private(set) var anchorFrame: CGRect = .zero
+    private(set) var expectedFrontPID: pid_t?
+    private var lastRegion: LastRegion = .anchor
+    private var leftAt: Date?
+    private var recentSelfActivations: [(pid: pid_t, expiresAt: Date)] = []
+
+    /// Vertical corridor connecting the taskbar tile to the popover above it.
+    static func bridgeFrame(anchor: CGRect, popover: CGRect) -> CGRect {
+        let minX = min(anchor.minX, popover.minX)
+        let maxX = max(anchor.maxX, popover.maxX)
+        let minY = min(anchor.maxY, popover.minY)
+        let maxY = max(anchor.maxY, popover.minY)
+        return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+    }
+
+    mutating func present(
+        popoverFrame: CGRect,
+        anchorFrame: CGRect,
+        pointer: CGPoint,
+        frontPID: pid_t?,
+        now: Date = Date()
+    ) {
+        self.popoverFrame = popoverFrame
+        self.anchorFrame = anchorFrame
+        self.lastRegion = popoverFrame.contains(pointer) ? .popover : .anchor
+        self.leftAt = nil
+        pruneSelfActivations(now: now)
+        self.expectedFrontPID = frontPID
+    }
+
+    mutating func updateAnchor(_ anchorFrame: CGRect) {
+        self.anchorFrame = anchorFrame
+    }
+
+    mutating func reset() {
+        popoverFrame = .zero
+        anchorFrame = .zero
+        expectedFrontPID = nil
+        lastRegion = .anchor
+        leftAt = nil
+        recentSelfActivations.removeAll()
+    }
+
+    /// Call right before Omnibar activates an app for hover-peek or focus restore.
+    mutating func noteSelfActivation(pid: pid_t, now: Date = Date()) {
+        pruneSelfActivations(now: now)
+        recentSelfActivations.removeAll { $0.pid == pid }
+        recentSelfActivations.append((pid: pid, expiresAt: now.addingTimeInterval(Self.selfActivationWindow)))
+    }
+
+    /// Clicks inside the popover stay open; clicks outside dismiss without
+    /// stealing focus back to the pre-hover window.
+    static func handleMouseDown(insidePopover: Bool) -> Decision {
+        insidePopover ? .keepOpen : .dismiss(restoreFocus: false)
+    }
+
+    /// Escape cancels the preview and restores any hover-peeked window; other
+    /// keys indicate typing/shortcuts elsewhere and dismiss without stealing focus.
+    static func handleKeyDown(keyCode: UInt16) -> Decision {
+        keyCode == 53 ? .dismiss(restoreFocus: true) : .dismiss(restoreFocus: false)
+    }
+
+    /// Accept app activations initiated by hover-peek or hover-restore; any
+    /// external activation dismisses without stealing focus back.
+    mutating func handleActiveAppChanged(pid: pid_t, now: Date = Date()) -> Decision {
+        pruneSelfActivations(now: now)
+        if let index = recentSelfActivations.firstIndex(where: { $0.pid == pid }) {
+            recentSelfActivations.remove(at: index)
+            expectedFrontPID = pid
+            return .keepOpen
+        }
+        if pid == expectedFrontPID {
+            return .keepOpen
+        }
+        return .dismiss(restoreFocus: false)
+    }
+
+    mutating func handlePointer(_ pointer: CGPoint, now: Date = Date()) -> Decision {
+        if popoverFrame.contains(pointer) {
+            lastRegion = .popover
+            leftAt = nil
+            return .keepOpen
+        }
+        if anchorFrame.contains(pointer) {
+            lastRegion = .anchor
+            leftAt = nil
+            return .keepOpen
+        }
+        let bridge = Self.bridgeFrame(anchor: anchorFrame, popover: popoverFrame)
+        if lastRegion == .popover && !bridge.contains(pointer) {
+            return .dismiss(restoreFocus: true)
+        }
+        if let leftAt {
+            if now.timeIntervalSince(leftAt) >= Self.leaveGraceDuration {
+                return .dismiss(restoreFocus: true)
+            }
+            return .keepOpen
+        }
+        leftAt = now
+        return .keepOpen
+    }
+
+    mutating func poll(pointer: CGPoint, frontPID: pid_t?, now: Date = Date()) -> Decision {
+        if let frontPID {
+            let appDecision = handleActiveAppChanged(pid: frontPID, now: now)
+            if case .dismiss = appDecision {
+                return appDecision
+            }
+        }
+        return handlePointer(pointer, now: now)
+    }
+
+    private mutating func pruneSelfActivations(now: Date) {
+        recentSelfActivations.removeAll { $0.expiresAt < now }
+    }
+}
+
 final class ThumbnailPopover: NSPanel {
     private static let maxVisibleCards = ThumbnailPaging.maxVisibleCards
     private static let cardGap: CGFloat = 8
@@ -39,6 +174,9 @@ final class ThumbnailPopover: NSPanel {
     private static let compactHorizontalInset: CGFloat = 4
     fileprivate static let pagingHorizontalInset: CGFloat = 44
     private static let hoverFocusDelay: TimeInterval = 0.12
+    private static let watchdogInterval: TimeInterval = 0.2
+
+    var onCancelPendingHover: (() -> Void)?
 
     private let effect = ThumbnailRootView()
     private let cards: [ThumbnailCardView] = (0..<maxVisibleCards).map { _ in ThumbnailCardView() }
@@ -46,8 +184,14 @@ final class ThumbnailPopover: NSPanel {
     private var tracking: NSTrackingArea?
     private var flagsMonitor: Any?
     private var globalFlagsMonitor: Any?
-    private var otherMouseMonitor: Any?
+    private var localEventMonitor: Any?
+    private var globalEventMonitor: Any?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var watchdogTimer: Timer?
+    private var leaveWork: DispatchWorkItem?
+    private var dismissState = ThumbnailDismissState()
     private(set) var isHovered = false
+    var presentedItemID: String? { item?.id }
     private var windows: [WindowInfo] = []
     private var item: TaskItem?
     private var currentSpace: UInt64?
@@ -101,27 +245,28 @@ final class ThumbnailPopover: NSPanel {
             }
             card.onRaise = { [weak self] window in
                 self?.commitHoverFocus()
+                self?.dismiss(restoreFocus: false, cancelPendingHover: true)
                 WindowActions.raise(window)
-                self?.dismiss()
             }
             card.onClose = { [weak self] window in
                 self?.commitHoverFocus()
+                self?.dismiss(restoreFocus: false, cancelPendingHover: true)
                 WindowActions.close(window)
-                self?.dismiss()
             }
             card.onMinimize = { [weak self] window in
                 self?.commitHoverFocus()
+                self?.dismiss(restoreFocus: false, cancelPendingHover: true)
                 WindowActions.minimize(window)
-                self?.dismiss()
             }
             card.onZoom = { [weak self] window in
+                let fullscreen = NSEvent.modifierFlags.contains(.option) || window.isFullscreen
                 self?.commitHoverFocus()
-                if NSEvent.modifierFlags.contains(.option) || window.isFullscreen {
+                self?.dismiss(restoreFocus: false, cancelPendingHover: true)
+                if fullscreen {
                     WindowActions.fullscreen(window)
                 } else {
                     WindowActions.zoom(window)
                 }
-                self?.dismiss()
             }
         }
         reel.onPage = { [weak self] delta in
@@ -138,6 +283,8 @@ final class ThumbnailPopover: NSPanel {
         hoverFocusWork = nil
         restoreWork?.cancel()
         restoreWork = nil
+        leaveWork?.cancel()
+        leaveWork = nil
         if !didTemporarilyRaise {
             restoreWindow = WindowTracker.shared.snapshot.windows.first(where: \.isActive)
             restoreFrontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -173,39 +320,68 @@ final class ThumbnailPopover: NSPanel {
         }
         setFrame(frame, display: true)
         layoutCards()
-        reel.setVisible(false)
+        let pointer = NSEvent.mouseLocation
+        isHovered = frame.contains(pointer)
+        reel.setVisible(isHovered && windows.count > 3)
+        dismissState.present(
+            popoverFrame: frame,
+            anchorFrame: anchor,
+            pointer: pointer,
+            frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier
+        )
         installTracking()
         installFlagsMonitor()
-        installOtherMouseMonitor()
+        installDismissMonitors()
         orderFrontRegardless()
         startRefresh()
     }
 
-    func dismiss() {
+    func updateAnchor(_ anchor: NSRect) {
+        guard isVisible else { return }
+        dismissState.updateAnchor(anchor)
+    }
+
+    func dismiss(restoreFocus: Bool = true, cancelPendingHover: Bool = false) {
         hoverFocusWork?.cancel()
         hoverFocusWork = nil
         restoreWork?.cancel()
         restoreWork = nil
-        restorePreviousFocusIfNeeded()
+        leaveWork?.cancel()
+        leaveWork = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        removeFlagsMonitor()
+        removeDismissMonitors()
+        orderOut(nil)
+        if restoreFocus {
+            restorePreviousFocusIfNeeded()
+        }
         hoverFocusedWindowID = nil
         restoreWindow = nil
         restoreFrontPID = nil
         restoreZOrder = []
         didTemporarilyRaise = false
         hoverFocusCommitted = false
-        refreshTask?.cancel()
-        refreshTask = nil
+        item = nil
+        windows = []
         isHovered = false
+        dismissState.reset()
         reel.setVisible(false)
-        removeFlagsMonitor()
-        removeOtherMouseMonitor()
-        orderOut(nil)
+        if cancelPendingHover {
+            onCancelPendingHover?()
+        }
+    }
+
+    override func close() {
+        dismiss(restoreFocus: false)
+        super.close()
     }
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
         reel.setVisible(windows.count > 3)
         NSCursor.arrow.set()
+        evaluatePointer(NSEvent.mouseLocation)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -219,11 +395,10 @@ final class ThumbnailPopover: NSPanel {
     }
 
     override func mouseExited(with event: NSEvent) {
+        let pointer = NSEvent.mouseLocation
         // Nested tracking areas on the traffic lights can send a false exit.
-        guard !frame.contains(NSEvent.mouseLocation) else { return }
-        isHovered = false
-        reel.setVisible(false)
-        dismiss()
+        guard !frame.contains(pointer) else { return }
+        evaluatePointer(pointer)
     }
 
     private func focusHoveredPreview(_ window: WindowInfo) {
@@ -238,6 +413,8 @@ final class ThumbnailPopover: NSPanel {
         hoverFocusWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.isVisible, !self.hoverFocusCommitted else { return }
+            guard self.frame.contains(NSEvent.mouseLocation) else { return }
+            self.dismissState.noteSelfActivation(pid: window.pid)
             WindowActions.raise(window)
             self.didTemporarilyRaise = true
             self.hoverFocusedWindowID = window.id
@@ -272,8 +449,10 @@ final class ThumbnailPopover: NSPanel {
         hoverFocusedWindowID = restoreWindow?.id
         restorePeekedStacking()
         if let window = restoreWindow {
+            dismissState.noteSelfActivation(pid: window.pid)
             WindowActions.raise(window)
         } else if let pid = restoreFrontPID {
+            dismissState.noteSelfActivation(pid: pid)
             NSRunningApplication(processIdentifier: pid)?.unhide()
             NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateIgnoringOtherApps])
         }
@@ -405,21 +584,188 @@ final class ThumbnailPopover: NSPanel {
         }
     }
 
-    private func installOtherMouseMonitor() {
-        removeOtherMouseMonitor()
-        otherMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseDown) { [weak self] event in
-            guard let self, self.isVisible, event.buttonNumber == 2 else { return event }
-            guard let card = self.card(at: event) else { return event }
-            card.handleMiddleClick()
-            return nil
+    private func installDismissMonitors() {
+        removeDismissMonitors()
+        let mask: NSEvent.EventTypeMask = [
+            .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .mouseMoved, .leftMouseDragged
+        ]
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self, self.isVisible else { return event }
+            return self.handleLocalEvent(event)
+        }
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            let type = event.type
+            let keyCode: UInt16? = (type == .keyDown) ? event.keyCode : nil
+            let pointer = NSEvent.mouseLocation
+            Task { @MainActor in
+                guard let self, self.isVisible else { return }
+                self.handleGlobalEvent(type: type, keyCode: keyCode, pointer: pointer)
+            }
+        }
+        let ws = NSWorkspace.shared.notificationCenter
+        let activateToken = ws.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            Task { @MainActor in
+                guard let self, self.isVisible, let pid else { return }
+                if case .dismiss(let restoreFocus) = self.dismissState.handleActiveAppChanged(pid: pid) {
+                    self.dismiss(restoreFocus: restoreFocus, cancelPendingHover: true)
+                }
+            }
+        }
+        workspaceObservers.append(activateToken)
+        let dismissNames: [NSNotification.Name] = [
+            NSWorkspace.activeSpaceDidChangeNotification,
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification
+        ]
+        for name in dismissNames {
+            let token = ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.isVisible else { return }
+                    self.dismiss(restoreFocus: false, cancelPendingHover: true)
+                }
+            }
+            workspaceObservers.append(token)
+        }
+        watchdogTimer = Timer.scheduledTimer(withTimeInterval: Self.watchdogInterval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollDismissState()
+            }
         }
     }
 
-    private func removeOtherMouseMonitor() {
-        if let otherMouseMonitor {
-            NSEvent.removeMonitor(otherMouseMonitor)
-            self.otherMouseMonitor = nil
+    private func removeDismissMonitors() {
+        if let localEventMonitor {
+            NSEvent.removeMonitor(localEventMonitor)
+            self.localEventMonitor = nil
         }
+        if let globalEventMonitor {
+            NSEvent.removeMonitor(globalEventMonitor)
+            self.globalEventMonitor = nil
+        }
+        let ws = NSWorkspace.shared.notificationCenter
+        for token in workspaceObservers {
+            ws.removeObserver(token)
+        }
+        workspaceObservers.removeAll()
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+    }
+
+    private func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        switch event.type {
+        case .otherMouseDown:
+            let inside = isInsidePopover(event)
+            if inside, event.buttonNumber == 2, let card = card(at: event) {
+                card.handleMiddleClick()
+                return nil
+            }
+            if case .dismiss(let restoreFocus) = ThumbnailDismissState.handleMouseDown(insidePopover: inside) {
+                dismiss(restoreFocus: restoreFocus, cancelPendingHover: true)
+            }
+            return event
+        case .leftMouseDown, .rightMouseDown:
+            if case .dismiss(let restoreFocus) = ThumbnailDismissState.handleMouseDown(
+                insidePopover: isInsidePopover(event)
+            ) {
+                dismiss(restoreFocus: restoreFocus, cancelPendingHover: true)
+            }
+            return event
+        case .keyDown:
+            if case .dismiss(let restoreFocus) = ThumbnailDismissState.handleKeyDown(keyCode: event.keyCode) {
+                dismiss(restoreFocus: restoreFocus, cancelPendingHover: true)
+            }
+            return event
+        case .mouseMoved, .leftMouseDragged:
+            evaluatePointer(NSEvent.mouseLocation)
+            return event
+        default:
+            return event
+        }
+    }
+
+    private func handleGlobalEvent(type: NSEvent.EventType, keyCode: UInt16?, pointer: NSPoint) {
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            dismiss(restoreFocus: false, cancelPendingHover: true)
+        case .keyDown:
+            guard let keyCode else { return }
+            if case .dismiss(let restoreFocus) = ThumbnailDismissState.handleKeyDown(keyCode: keyCode) {
+                dismiss(restoreFocus: restoreFocus, cancelPendingHover: true)
+            }
+        case .mouseMoved, .leftMouseDragged:
+            evaluatePointer(pointer)
+        default:
+            break
+        }
+    }
+
+    private func pollDismissState() {
+        guard isVisible else { return }
+        let pointer = NSEvent.mouseLocation
+        syncHoverState(for: pointer)
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        switch dismissState.poll(pointer: pointer, frontPID: frontPID) {
+        case .keepOpen:
+            scheduleLeaveCheckIfNeeded(for: pointer)
+        case .dismiss(let restoreFocus):
+            dismiss(restoreFocus: restoreFocus, cancelPendingHover: !restoreFocus)
+        }
+    }
+
+    private func evaluatePointer(_ pointer: NSPoint) {
+        guard isVisible else { return }
+        syncHoverState(for: pointer)
+        switch dismissState.handlePointer(pointer) {
+        case .keepOpen:
+            scheduleLeaveCheckIfNeeded(for: pointer)
+        case .dismiss(let restoreFocus):
+            dismiss(restoreFocus: restoreFocus)
+        }
+    }
+
+    private func syncHoverState(for pointer: NSPoint) {
+        let inside = frame.contains(pointer)
+        if inside != isHovered {
+            isHovered = inside
+            reel.setVisible(inside && windows.count > 3)
+            if !inside {
+                unfocusHoveredPreview()
+            }
+        }
+    }
+
+    private func scheduleLeaveCheckIfNeeded(for pointer: NSPoint) {
+        if frame.contains(pointer) || dismissState.anchorFrame.contains(pointer) {
+            leaveWork?.cancel()
+            leaveWork = nil
+            return
+        }
+        guard leaveWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.leaveWork = nil
+            self.evaluatePointer(NSEvent.mouseLocation)
+        }
+        leaveWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + ThumbnailDismissState.leaveGraceDuration + 0.01,
+            execute: work
+        )
+    }
+
+    private func isInsidePopover(_ event: NSEvent) -> Bool {
+        if event.window === self { return true }
+        if let window = event.window {
+            let screen = window.convertToScreen(NSRect(origin: event.locationInWindow, size: .zero)).origin
+            return frame.contains(screen)
+        }
+        return frame.contains(NSEvent.mouseLocation)
     }
 
     private func card(at event: NSEvent) -> ThumbnailCardView? {

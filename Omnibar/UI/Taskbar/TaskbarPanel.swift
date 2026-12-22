@@ -10,6 +10,7 @@ final class TaskbarPanel: NSPanel {
     private let startMenu = StartMenuPanel()
     private let thumbnail = ThumbnailPopover()
     private var hoverWork: DispatchWorkItem?
+    private var dismissWork: DispatchWorkItem?
     private var autoHidden = false
     private(set) var isSuppressed = false
     private var hoverItem: TaskItem?
@@ -33,7 +34,13 @@ final class TaskbarPanel: NSPanel {
         taskbarView.onShowDesktopClick = { [weak self] in self?.handleShowDesktopClick() }
         startMenu.onPresented = { [weak self] in self?.taskbarView.spinStartButton(opening: true) }
         startMenu.onDismissed = { [weak self] in self?.taskbarView.spinStartButton(opening: false) }
-        taskbarView.onItemClick = { item in WindowActions.handlePrimaryClick(item) }
+        thumbnail.onCancelPendingHover = { [weak self] in
+            self?.clearPendingHover()
+        }
+        taskbarView.onItemClick = { [weak self] item in
+            self?.cancelThumbnail(immediately: true, restoreFocus: false)
+            WindowActions.handlePrimaryClick(item)
+        }
         taskbarView.onItemMiddleClick = { [weak self] item in
             self?.openNewWindow(for: item)
         }
@@ -45,6 +52,9 @@ final class TaskbarPanel: NSPanel {
         }
         taskbarView.onItemHoverEnd = { [weak self] in
             self?.cancelThumbnail(immediately: false)
+        }
+        taskbarView.onDragBegan = { [weak self] in
+            self?.cancelThumbnail(immediately: true, restoreFocus: false)
         }
         taskbarView.onReorder = { [weak self] items in
             self?.commitReorder(items)
@@ -63,6 +73,8 @@ final class TaskbarPanel: NSPanel {
 
     override func close() {
         removeOtherMouseMonitor()
+        cancelThumbnail(immediately: true, restoreFocus: false)
+        startMenu.dismiss()
         super.close()
     }
 
@@ -86,6 +98,7 @@ final class TaskbarPanel: NSPanel {
         if !taskbarView.isDragging {
             layoutBar()
         }
+        reconcileThumbnail(with: items)
     }
 
     func setSuppressed(_ suppressed: Bool) {
@@ -93,7 +106,7 @@ final class TaskbarPanel: NSPanel {
         if suppressed {
             orderOut(nil)
             startMenu.dismiss()
-            thumbnail.dismiss()
+            cancelThumbnail(immediately: true, restoreFocus: false)
         } else if !autoHidden {
             orderFrontRegardless()
         }
@@ -104,8 +117,12 @@ final class TaskbarPanel: NSPanel {
         layoutBar()
         if hidden {
             startMenu.dismiss()
-            thumbnail.dismiss()
+            cancelThumbnail(immediately: true, restoreFocus: true)
         }
+    }
+
+    func dismissThumbnail(restoreFocus: Bool = false) {
+        cancelThumbnail(immediately: true, restoreFocus: restoreFocus)
     }
 
     func ownsCursor(_ point: NSPoint) -> Bool {
@@ -181,7 +198,7 @@ final class TaskbarPanel: NSPanel {
 
     private func handleShowDesktopClick() {
         startMenu.dismiss()
-        thumbnail.dismiss()
+        cancelThumbnail(immediately: true, restoreFocus: false)
         ShowDesktopController.shared.toggle()
     }
 
@@ -189,6 +206,7 @@ final class TaskbarPanel: NSPanel {
 
     func presentStartMenu() {
         guard !isSuppressed else { return }
+        cancelThumbnail(immediately: true, restoreFocus: false)
         setAutoHidden(false)
         guard !startMenu.isVisible else { return }
         let button = taskbarView.convert(taskbarView.startButtonFrame(), to: nil)
@@ -201,6 +219,7 @@ final class TaskbarPanel: NSPanel {
     }
 
     private func handleStartLeftClick() {
+        cancelThumbnail(immediately: true, restoreFocus: false)
         switch SettingsStore.shared.settings.startButtonAction {
         case .startMenu:
             if startMenu.isVisible {
@@ -218,6 +237,7 @@ final class TaskbarPanel: NSPanel {
     }
 
     private func showStartActionMenu(_ event: NSEvent) {
+        cancelThumbnail(immediately: true, restoreFocus: false)
         let menu = NSMenu()
         for action in StartButtonAction.allCases {
             let item = NSMenuItem(
@@ -240,6 +260,7 @@ final class TaskbarPanel: NSPanel {
     }
 
     private func showContextMenu(for item: TaskItem, event: NSEvent) {
+        cancelThumbnail(immediately: true, restoreFocus: false)
         let menu = TaskContextMenu.build(
             item: item,
             displayID: screenID,
@@ -249,7 +270,7 @@ final class TaskbarPanel: NSPanel {
     }
 
     private func openNewWindow(for item: TaskItem) {
-        thumbnail.dismiss()
+        cancelThumbnail(immediately: true, restoreFocus: false)
         WindowActions.handleMiddleClick(item)
     }
 
@@ -271,35 +292,106 @@ final class TaskbarPanel: NSPanel {
         }
     }
 
+    private func clearPendingHover() {
+        hoverWork?.cancel()
+        hoverWork = nil
+        dismissWork?.cancel()
+        dismissWork = nil
+        hoverItem = nil
+    }
+
     private func scheduleThumbnail(for item: TaskItem) {
+        guard !item.windows.isEmpty else {
+            cancelThumbnail(immediately: false)
+            return
+        }
+        guard isVisible, !isSuppressed, !autoHidden, !startMenu.isVisible, !taskbarView.isDragging else {
+            cancelThumbnail(immediately: true, restoreFocus: false)
+            return
+        }
+        dismissWork?.cancel()
+        dismissWork = nil
         hoverItem = item
         hoverWork?.cancel()
+        let itemID = item.id
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let space = taskbarView.currentSpace
         let delay = SettingsStore.shared.settings.thumbnailDelay
         let work = DispatchWorkItem { [weak self] in
-            self?.showThumbnail(for: item)
+            self?.showThumbnail(forItemID: itemID, expectedFrontPID: frontPID, expectedSpace: space)
         }
         hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func cancelThumbnail(immediately: Bool) {
+    private func cancelThumbnail(immediately: Bool, restoreFocus: Bool = true) {
         hoverWork?.cancel()
+        hoverWork = nil
+        dismissWork?.cancel()
+        dismissWork = nil
         hoverItem = nil
         if immediately {
-            thumbnail.dismiss()
+            thumbnail.dismiss(restoreFocus: restoreFocus)
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-                guard let self, self.hoverItem == nil, !self.thumbnail.isHovered else { return }
-                self.thumbnail.dismiss()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.dismissWork = nil
+                guard self.hoverItem == nil else { return }
+                guard !self.thumbnail.frame.contains(NSEvent.mouseLocation) else { return }
+                self.thumbnail.dismiss(restoreFocus: restoreFocus)
             }
+            dismissWork = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + ThumbnailDismissState.leaveGraceDuration,
+                execute: work
+            )
         }
     }
 
-    private func showThumbnail(for item: TaskItem) {
-        guard !item.windows.isEmpty else { return }
-        guard let view = taskbarView.view(forItemID: item.id) else { return }
+    private func showThumbnail(forItemID itemID: String, expectedFrontPID: pid_t?, expectedSpace: UInt64?) {
+        hoverWork = nil
+        guard isVisible, !isSuppressed, !autoHidden, !startMenu.isVisible, !taskbarView.isDragging else {
+            hoverItem = nil
+            return
+        }
+        guard hoverItem?.id == itemID else { return }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == expectedFrontPID,
+              taskbarView.currentSpace == expectedSpace else {
+            hoverItem = nil
+            return
+        }
+        guard let item = taskbarView.item(forID: itemID), !item.windows.isEmpty else {
+            hoverItem = nil
+            return
+        }
+        guard let view = taskbarView.view(forItemID: itemID) else {
+            hoverItem = nil
+            return
+        }
         let rect = convertToScreen(view.frame)
+        guard rect.contains(NSEvent.mouseLocation) else {
+            hoverItem = nil
+            return
+        }
+        ScreenMonitor.shared.dismissThumbnails(except: screenID)
         thumbnail.present(item: item, anchor: rect, currentSpace: taskbarView.currentSpace)
+    }
+
+    private func reconcileThumbnail(with items: [TaskItem]) {
+        if let hoverID = hoverItem?.id,
+           !items.contains(where: { $0.id == hoverID && !$0.windows.isEmpty }) {
+            hoverWork?.cancel()
+            hoverWork = nil
+            hoverItem = nil
+        }
+        guard thumbnail.isVisible, let shownID = thumbnail.presentedItemID else { return }
+        guard items.contains(where: { $0.id == shownID && !$0.windows.isEmpty }),
+              let view = taskbarView.view(forItemID: shownID) else {
+            cancelThumbnail(immediately: true, restoreFocus: false)
+            return
+        }
+        taskbarView.layoutSubtreeIfNeeded()
+        thumbnail.updateAnchor(convertToScreen(view.frame))
     }
 
     private func commitReorder(_ items: [TaskItem]) {

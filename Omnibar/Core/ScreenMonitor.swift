@@ -45,8 +45,14 @@ final class ScreenMonitor {
         observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         observers.removeAll()
         removeMouseMonitors()
-        panels.values.forEach { $0.orderOut(nil) }
+        panels.values.forEach { $0.close() }
         panels.removeAll()
+    }
+
+    func dismissThumbnails(except excludedDisplayID: CGDirectDisplayID? = nil, restoreFocus: Bool = false) {
+        for (id, panel) in panels where id != excludedDisplayID {
+            panel.dismissThumbnail(restoreFocus: restoreFocus)
+        }
     }
 
     func panel(for displayID: CGDirectDisplayID) -> TaskbarPanel? {
@@ -69,6 +75,7 @@ final class ScreenMonitor {
     /// Open the Start Menu on the display under the pointer, or the next visible bar.
     func presentStartMenu() {
         guard !isAnyStartMenuVisible else { return }
+        dismissThumbnails()
         cancelScheduledHides()
         guard let id = StartMenuShortcutTarget.presentationDisplayID(
             cursorDisplayID: cursorDisplayID(),

@@ -11,6 +11,7 @@ final class TaskbarView: NSView {
     var onItemRightClick: ((TaskItem, NSEvent) -> Void)?
     var onItemHover: ((TaskItem) -> Void)?
     var onItemHoverEnd: (() -> Void)?
+    var onDragBegan: (() -> Void)?
     var onReorder: (([TaskItem]) -> Void)?
 
     var isDragging: Bool { draggingView != nil }
@@ -64,6 +65,10 @@ final class TaskbarView: NSView {
 
     func view(forItemID id: String) -> NSView? {
         itemViews.first { $0.item.id == id }
+    }
+
+    func item(forID id: String) -> TaskItem? {
+        items.first { $0.id == id }
     }
 
     func item(at event: NSEvent) -> TaskItem? {
@@ -249,6 +254,7 @@ final class TaskbarView: NSView {
 
     private func beginDrag(_ view: TaskItemView, event: NSEvent) {
         guard settings.allowDragReorder else { return }
+        onDragBegan?()
         draggingView = view
         let local = convert(event.locationInWindow, from: nil)
         dragOffset = local.x - view.frame.minX
