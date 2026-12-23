@@ -28,7 +28,7 @@ Switch windows from the thumbnail popover:
 brew install --cask specktronica/omnibar/omnibar
 ```
 
-After install, grant **Accessibility** in System Settings. **Screen Recording** is optional (live hover thumbnails).
+After install, grant **Accessibility** in System Settings (on macOS 27.3+, **Privacy & Security → System & App Protection Override** with **Control Your Entire Mac and All Apps** enabled). **Screen Recording** is optional (live hover thumbnails).
 
 ## Uninstall
 
@@ -74,7 +74,7 @@ The Xcode project is gitignored; `project.yml` is the source of truth.
 
 ## Permissions
 
-- **Accessibility** (required): list windows, raise / minimize / close / fullscreen, move and resize for tiling, and read Dock badges.
+- **Accessibility** (required): list windows, raise / minimize / close / fullscreen, move and resize for tiling, and read Dock badges. On macOS 27.3+, this permission lives under **Privacy & Security → System & App Protection Override** and requires **Control Your Entire Mac and All Apps** (per-app grants only let Omnibar see the chosen apps). macOS 27.3 also shows a menu bar indicator while Omnibar accesses other apps; its optional Live Activity can be toggled off for Omnibar in that pane.
 - **Screen Recording** (optional): live hover thumbnails. Without it, the preview shows the app icon.
 
 macOS records permission grants against the app's code-signing requirement, on the copy Launch Services resolves for the bundle ID. "Quit & Reopen" after a Screen Recording grant relaunches that copy. `make run` signs with Developer ID Application when that identity is in the keychain so local builds match the Homebrew cask.
@@ -131,7 +131,7 @@ Ethereum (mainnet):
 
 - Space membership and fullscreen detection use private SkyLight / CGS symbols (`CGSCopyManagedDisplaySpaces`, `CGSCopySpacesForWindows`, and related). Those can change with macOS releases.
 - Moving the Dock to the right and hiding it writes the `com.apple.dock` orientation and autohide preferences, then restarts the Dock. The hidden Dock slides in from the right edge and can cover the end of the taskbar. Quit restores the previous edge and autohide setting. A force-quit can leave the Dock hidden on the right until the setting is turned off or `make remove` runs.
-- Launchpad was removed on some macOS 26 installs. If Launchpad cannot be opened, the Start button falls back to Spotlight.
+- Launchpad was replaced by **Apps** (`/System/Applications/Apps.app`) on macOS 26+. When the Start button is set to Launchpad and Launchpad is absent, Omnibar opens **Apps** instead, falling back to Spotlight if neither can be opened.
 - Ad-hoc signed local builds are not notarized and are not sandboxed. Accessibility and screen capture need the unsandboxed app.
 - Window IDs are not stable across logout. Pin order is persisted; in-session window order is not.
 

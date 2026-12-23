@@ -47,15 +47,28 @@ final class OnboardingLogicTests: XCTestCase {
     }
 
     func testPromptedAccessibilityShowsWaitingHelpAndOpenSettings() {
-        let ui = OnboardingLogic.presentation(
+        let legacy = OnboardingLogic.presentation(
             accessibilityTrusted: false,
             screenRecording: .denied,
             conflictingCopyURL: nil,
-            hasPromptedAccessibility: true
+            hasPromptedAccessibility: true,
+            usesSystemProtectionOverridePane: false
         )
-        XCTAssertEqual(ui.accessibilityBadge, .waiting)
-        XCTAssertEqual(ui.accessibilityActionTitle, "Open Settings")
-        XCTAssertTrue(ui.showsAccessibilityHelp)
+        XCTAssertEqual(legacy.accessibilityBadge, .waiting)
+        XCTAssertEqual(legacy.accessibilityActionTitle, "Open Settings")
+        XCTAssertTrue(legacy.showsAccessibilityHelp)
+        XCTAssertEqual(legacy.accessibilityHelpPrimary, OnboardingLogic.accessibilityHelpPrimaryLegacy)
+        XCTAssertEqual(legacy.accessibilityHelpSecondary, OnboardingLogic.accessibilityHelpSecondaryLegacy)
+
+        let overridePane = OnboardingLogic.presentation(
+            accessibilityTrusted: false,
+            screenRecording: .denied,
+            conflictingCopyURL: nil,
+            hasPromptedAccessibility: true,
+            usesSystemProtectionOverridePane: true
+        )
+        XCTAssertEqual(overridePane.accessibilityHelpPrimary, OnboardingLogic.accessibilityHelpPrimaryOverridePane)
+        XCTAssertEqual(overridePane.accessibilityHelpSecondary, OnboardingLogic.accessibilityHelpSecondaryOverridePane)
     }
 
     func testPromptedScreenRecordingShowsWaitingAndRestartFallback() {
@@ -393,6 +406,39 @@ final class OnboardingLogicTests: XCTestCase {
             ),
             .showOnboarding
         )
+    }
+
+    func testConflictWarningMessageAdaptsToOverridePane() {
+        let legacy = OnboardingLogic.conflictWarningMessage(
+            for: cask.path,
+            usesSystemProtectionOverridePane: false
+        )
+        XCTAssertTrue(legacy.contains(cask.path))
+        XCTAssertTrue(legacy.contains("“−”"))
+
+        let overridePane = OnboardingLogic.conflictWarningMessage(
+            for: cask.path,
+            usesSystemProtectionOverridePane: true
+        )
+        XCTAssertTrue(overridePane.contains(cask.path))
+        XCTAssertTrue(overridePane.contains("Remove Access"))
+        XCTAssertTrue(overridePane.contains("System & App Protection Override"))
+    }
+
+    func testLaunchpadCandidateURLsPreferLaunchpadThenAppsAndDeduplicate() {
+        let launchpad = URL(fileURLWithPath: "/System/Applications/Launchpad.app")
+        let apps = URL(fileURLWithPath: "/System/Applications/Apps.app")
+        let candidates = StartMenuPanel.launchpadCandidateURLs(
+            launchpadBundleURL: launchpad,
+            appsBundleURL: apps
+        )
+        XCTAssertEqual(candidates, [launchpad, apps])
+
+        let fallback = StartMenuPanel.launchpadCandidateURLs(
+            launchpadBundleURL: nil,
+            appsBundleURL: nil
+        )
+        XCTAssertEqual(fallback, [launchpad, apps])
     }
 
     func testOnboardingWindowHasNonCollapsedInitialSize() {

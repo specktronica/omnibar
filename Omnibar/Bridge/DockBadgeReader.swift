@@ -39,7 +39,8 @@ final class DockBadgeReader {
 
     func refresh() {
         guard isRunning else { return }
-        guard PermissionsManager.shared.accessibilityTrusted || AXIsProcessTrusted() else { return }
+        guard PermissionsManager.shared.accessibilityTrusted
+            || PermissionsManager.readFastAccessibilityTrusted() else { return }
         guard let dock = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.apple.dock" }) else {
             return
         }

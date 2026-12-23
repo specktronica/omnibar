@@ -33,6 +33,8 @@ enum OnboardingLogic {
         var accessibilityBadge: PermissionBadge
         var accessibilityActionTitle: String
         var showsAccessibilityHelp: Bool
+        var accessibilityHelpPrimary: String
+        var accessibilityHelpSecondary: String
         var screenRecordingGranted: Bool
         var screenRecordingShowsEnable: Bool
         var screenRecordingNeedsRestart: Bool
@@ -47,6 +49,31 @@ enum OnboardingLogic {
     }
 
     static let windowWidth: CGFloat = 480
+
+    static let accessibilityHelpPrimaryLegacy =
+        "Click “Open System Settings” in the prompt, then turn on Omnibar."
+    static let accessibilityHelpSecondaryLegacy =
+        "Already turned on? Remove Omnibar with “−” in Accessibility settings, then click Enable or add it again."
+    static let accessibilityHelpPrimaryOverridePane =
+        "In Privacy & Security → System & App Protection Override, allow Omnibar and turn on “Control Your Entire Mac and All Apps” (or click Open Settings)."
+    static let accessibilityHelpSecondaryOverridePane =
+        "Already listed or only allowed for specific apps? Open Omnibar there to enable “Control Your Entire Mac and All Apps”, or click Remove Access and add Omnibar from Applications again."
+
+    static func conflictWarningMessage(
+        for path: String,
+        usesSystemProtectionOverridePane: Bool = usesSystemProtectionOverridePane
+    ) -> String {
+        if usesSystemProtectionOverridePane {
+            return "macOS may bind permission grants to \(path) instead of this copy. Move that copy to the Trash, click Remove Access for Omnibar in System & App Protection Override, and add it again."
+        }
+        return "macOS may bind permission grants to \(path) instead of this copy. Move that copy to the Trash, remove Omnibar with “−” in Settings, and add it again."
+    }
+
+    static var usesSystemProtectionOverridePane: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        )
+    }
 
     static let screenRecordingRestartSubtitle =
         "Granted. Restart Omnibar to enable live hover thumbnails."
@@ -64,7 +91,8 @@ enum OnboardingLogic {
         screenRecording: ScreenRecordingAccess,
         conflictingCopyURL: URL?,
         hasPromptedAccessibility: Bool = false,
-        hasPromptedScreenRecording: Bool = false
+        hasPromptedScreenRecording: Bool = false,
+        usesSystemProtectionOverridePane: Bool = usesSystemProtectionOverridePane
     ) -> Presentation {
         let needsRestart = screenRecording == .pendingRestart
         let trusted = screenRecording == .trusted
@@ -112,6 +140,12 @@ enum OnboardingLogic {
             accessibilityBadge: accessibilityBadge,
             accessibilityActionTitle: hasPromptedAccessibility ? "Open Settings" : "Enable",
             showsAccessibilityHelp: !accessibilityTrusted && hasPromptedAccessibility,
+            accessibilityHelpPrimary: usesSystemProtectionOverridePane
+                ? accessibilityHelpPrimaryOverridePane
+                : accessibilityHelpPrimaryLegacy,
+            accessibilityHelpSecondary: usesSystemProtectionOverridePane
+                ? accessibilityHelpSecondaryOverridePane
+                : accessibilityHelpSecondaryLegacy,
             screenRecordingGranted: trusted || needsRestart,
             screenRecordingShowsEnable: !trusted,
             screenRecordingNeedsRestart: needsRestart,

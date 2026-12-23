@@ -132,6 +132,7 @@ if [[ -x "$LSREGISTER" ]]; then
   done
   shopt -u nullglob
 fi
+rm -rf "$DERIVED/Build/Products/Debug/Omnibar.app"
 
 codesign --force --deep --sign "$IDENTITY" \
   --entitlements Omnibar/Resources/Omnibar.entitlements \

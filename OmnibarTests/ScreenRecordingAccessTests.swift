@@ -232,6 +232,28 @@ final class AccessibilityProbeTests: XCTestCase {
         XCTAssertFalse(trusted)
         XCTAssertEqual(probed.count, AccessibilityProbe.maxCandidates)
     }
+
+    func testCanInspectAnyRequireGlobalRejectsPerAppGrant() {
+        // Simulates macOS 27.3 per-app grant where Finder succeeds but another app is apiDisabled.
+        let trusted = AccessibilityProbe.canInspectAny(pids: [1, 2, 3], requireGlobal: true) { pid in
+            pid == 1 ? .success : .apiDisabled
+        }
+        XCTAssertFalse(trusted)
+    }
+
+    func testCanInspectAnyRequireGlobalSucceedsWhenMultipleAppsRespondAndNoneDisabled() {
+        let trusted = AccessibilityProbe.canInspectAny(pids: [1, 2, 3], requireGlobal: true) { pid in
+            pid == 2 ? .cannotComplete : .success
+        }
+        XCTAssertTrue(trusted)
+    }
+
+    func testCanInspectAnyRequireGlobalRejectsSingleSuccessOutOfMultipleCandidates() {
+        let trusted = AccessibilityProbe.canInspectAny(pids: [1, 2, 3], requireGlobal: true) { pid in
+            pid == 1 ? .success : .cannotComplete
+        }
+        XCTAssertFalse(trusted)
+    }
 }
 
 @MainActor
@@ -256,5 +278,36 @@ final class PermissionPromptPolicyTests: XCTestCase {
             PermissionPromptPolicy.screenRecordingAction(hasPrompted: true),
             .openSystemSettings
         )
+    }
+}
+
+@MainActor
+final class AccessibilityTrustOptionsTests: XCTestCase {
+    func testPromptOptionsIncludeTargetAllApplicationsWhenSymbolsAvailable() {
+        let key = "AXTrustedCheckOptionTargetBundleIdentifier"
+        let all = "*"
+        let opts = AccessibilityTrustOptions.options(prompt: true, targetKey: key, targetAll: all)
+        XCTAssertEqual(opts["AXTrustedCheckOptionPrompt"] as? Bool, true)
+        XCTAssertEqual(opts[key] as? String, "*")
+    }
+
+    func testNonPromptOptionsIncludeTargetAllApplicationsWhenSymbolsAvailable() {
+        let key = "AXTrustedCheckOptionTargetBundleIdentifier"
+        let all = "*"
+        let opts = AccessibilityTrustOptions.options(prompt: false, targetKey: key, targetAll: all)
+        XCTAssertEqual(opts["AXTrustedCheckOptionPrompt"] as? Bool, false)
+        XCTAssertEqual(opts[key] as? String, "*")
+    }
+
+    func testPromptOptionsGracefullyOmitTargetOnOlderMacOS() {
+        let opts = AccessibilityTrustOptions.options(prompt: true, targetKey: nil, targetAll: nil)
+        XCTAssertEqual(opts["AXTrustedCheckOptionPrompt"] as? Bool, true)
+        XCTAssertEqual(opts.count, 1)
+    }
+
+    func testAccessibilityNotificationsIncludeLegacyAndPerTargetChanges() {
+        let rawNames = PermissionsManager.accessibilityNotificationNames.map(\.rawValue)
+        XCTAssertTrue(rawNames.contains("com.apple.accessibility.api"))
+        XCTAssertTrue(rawNames.contains("com.apple.TCC.kTCCServiceAccessibilityPerTarget.authorization.changed"))
     }
 }

@@ -205,7 +205,8 @@ final class WindowTracker {
 
     private func startScanIfNeeded() {
         guard isRunning else { return }
-        guard PermissionsManager.shared.accessibilityTrusted || AXIsProcessTrusted() else {
+        guard PermissionsManager.shared.accessibilityTrusted
+            || PermissionsManager.readFastAccessibilityTrusted() else {
             lastScan = .empty
             elementCache = [:]
             publish(.empty)

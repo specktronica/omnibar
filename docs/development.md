@@ -83,6 +83,7 @@ make release publish
 
 TCC (Accessibility and Screen Recording) stores a code-signing **requirement**, not just the bundle ID:
 
+- On macOS 27.3+, non-assistive Accessibility grants live under **Privacy & Security → System & App Protection Override** and support per-app scoping. Omnibar dynamically resolves `kAXTrustedCheckOptionTargetBundleIdentifier` and `kAXTrustedCheckTargetAllApplications` (`"*"`) via `dlsym` so both checks and prompts target global access while remaining compatible with older SDKs.
 - System Settings binds a grant to the copy Launch Services resolves for the bundle ID. "Quit & Reopen" relaunches that copy.
 - Developer ID and the published cask share a team-based requirement, so `make run` and a cask install are interchangeable when both are Developer ID signed.
 - A development identity yields a different requirement than Developer ID. Grants made while a cask copy is installed will not match an Xcode-signed process.

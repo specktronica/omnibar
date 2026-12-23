@@ -249,7 +249,7 @@ struct PermissionsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Another copy of Omnibar is installed")
                     .font(.subheadline.weight(.semibold))
-                Text("macOS applies permission grants to \(conflict.path). Move that copy to the Trash or quit and use it instead.")
+                Text(OnboardingLogic.conflictWarningMessage(for: conflict.path))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -286,10 +286,10 @@ struct PermissionsView: View {
         ) {
             if presentation.showsAccessibilityHelp {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Click “Open System Settings” in the prompt, then turn on Omnibar.")
+                    Text(presentation.accessibilityHelpPrimary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Text("Already turned on? Remove Omnibar with “−” in Accessibility settings, then click Enable or add it again.")
+                    Text(presentation.accessibilityHelpSecondary)
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }

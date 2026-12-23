@@ -6,7 +6,7 @@ Apps whose last window was closed disappear from the window list even if the app
 
 ## First launch
 
-If Accessibility is not granted, an onboarding window appears. Clicking **Enable** on Accessibility registers Omnibar in System Settings and shows macOS’s system prompt; subsequent clicks open **Privacy & Security → Accessibility** directly. When Accessibility (or Screen Recording) is granted, the onboarding window automatically comes back to the front. Continue stays disabled until Accessibility is on. The taskbar and **Hide the Dock on the right** apply only after you click Continue (or close the window once Accessibility is granted). Screen Recording and “Hide the Dock on the right” are optional on that screen. Granting Screen Recording in this session does not enable live thumbnails until Omnibar relaunches: the row marks as granted, the primary button becomes **Restart** (or **Restart & Start** once Accessibility is also granted), and **Open Settings** stays available until the new process starts. If you close onboarding before granting Accessibility, reopen Omnibar or pick **Permissions Setup…** from the menu bar extra to return to it.
+If Accessibility is not granted, an onboarding window appears. Clicking **Enable** on Accessibility registers Omnibar in System Settings and shows macOS’s system prompt; subsequent clicks open **Privacy & Security → Accessibility** directly (on macOS 27.3+, **Privacy & Security → System & App Protection Override**, where Omnibar needs **Control Your Entire Mac and All Apps** enabled). When Accessibility (or Screen Recording) is granted, the onboarding window automatically comes back to the front. Continue stays disabled until Accessibility is on. The taskbar and **Hide the Dock on the right** apply only after you click Continue (or close the window once Accessibility is granted). Screen Recording and “Hide the Dock on the right” are optional on that screen. Granting Screen Recording in this session does not enable live thumbnails until Omnibar relaunches: the row marks as granted, the primary button becomes **Restart** (or **Restart & Start** once Accessibility is also granted), and **Open Settings** stays available until the new process starts. If you close onboarding before granting Accessibility, reopen Omnibar or pick **Permissions Setup…** from the menu bar extra to return to it.
 
 After that, Omnibar lives in the menu bar. The extra’s menu is **Settings…** (⌘,), **Tip Omnibar…**, and **Quit Omnibar** (⌘Q), plus **Permissions Setup…** when Accessibility is still needed or **Restart to Enable Thumbnails** when Screen Recording is awaiting a restart. **Tip Omnibar…** opens the Ko-fi page in a browser. Clicking the app again while it is already running opens Settings when Accessibility is granted, or returns to onboarding when it is not.
 
@@ -62,7 +62,7 @@ Search filters by app name (case-insensitive substring). Up/Down move the highli
 
 The catalog is scanned from `/Applications`, `/System/Applications`, `/System/Applications/Utilities`, and `~/Applications`.
 
-If the Start button is set to Launchpad and Launchpad is missing or fails to open, Omnibar posts ⌘Space (Spotlight) instead.
+If the Start button is set to Launchpad and Launchpad is missing, Omnibar tries `/System/Applications/Apps.app` (macOS 26+), then posts ⌘Space (Spotlight) if neither can be opened.
 
 ## Window tiling
 

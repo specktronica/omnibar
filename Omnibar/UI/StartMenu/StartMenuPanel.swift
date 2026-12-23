@@ -343,11 +343,29 @@ final class StartMenuPanel: NSPanel {
         }
     }
 
-    static func openLaunchpad() {
-        let candidates = [
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.launchpad.launcher"),
-            URL(fileURLWithPath: "/System/Applications/Launchpad.app")
+    nonisolated static func launchpadCandidateURLs(
+        launchpadBundleURL: URL?,
+        appsBundleURL: URL?
+    ) -> [URL] {
+        let raw: [URL] = [
+            launchpadBundleURL,
+            URL(fileURLWithPath: "/System/Applications/Launchpad.app"),
+            appsBundleURL,
+            URL(fileURLWithPath: "/System/Applications/Apps.app"),
         ].compactMap { $0 }
+        var seen: Set<String> = []
+        return raw.filter { seen.insert($0.standardizedFileURL.path).inserted }
+    }
+
+    static func openLaunchpad() {
+        let candidates = launchpadCandidateURLs(
+            launchpadBundleURL: NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: "com.apple.launchpad.launcher"
+            ),
+            appsBundleURL: NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: "com.apple.apps.launcher"
+            )
+        )
         for url in candidates where FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, error in
                 if error != nil {

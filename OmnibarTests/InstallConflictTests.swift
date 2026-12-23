@@ -60,6 +60,40 @@ final class InstallConflictTests: XCTestCase {
         )
     }
 
+    func testResolveCandidatesDetectsSecondaryCopyWhenPreferredMatchesOurs() {
+        let debugHost = URL(fileURLWithPath: "/Users/me/build/DerivedData/Build/Products/Debug/Omnibar.app")
+        let requirements: [String: String] = [
+            cask.path: "dev-id",
+            local.path: "dev-id",
+            debugHost.path: "apple-dev",
+        ]
+        XCTAssertEqual(
+            InstallConflict.resolve(
+                ourURL: cask,
+                candidates: [cask, local, debugHost],
+                ourRequirement: "dev-id",
+                requirementFor: { requirements[$0.path] }
+            ),
+            debugHost
+        )
+    }
+
+    func testResolveCandidatesSkipsMissingCopiesAndSameRequirementCopies() {
+        let missing = URL(fileURLWithPath: "/Users/me/Deleted/Omnibar.app")
+        let requirements: [String: String] = [
+            cask.path: "dev-id",
+            local.path: "dev-id",
+        ]
+        XCTAssertNil(
+            InstallConflict.resolve(
+                ourURL: cask,
+                candidates: [cask, missing, local],
+                ourRequirement: "dev-id",
+                requirementFor: { requirements[$0.path] }
+            )
+        )
+    }
+
     func testDesignatedRequirementForFinderContainsIdentifier() {
         let url = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
         let requirement = InstallConflict.designatedRequirement(at: url)

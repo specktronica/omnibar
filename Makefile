@@ -7,7 +7,17 @@ build:
 
 test:
 	./scripts/bootstrap.sh
-	xcodebuild -project Omnibar.xcodeproj -scheme Omnibar -destination 'platform=macOS' -derivedDataPath build/DerivedData test
+	@xcodebuild -project Omnibar.xcodeproj -scheme Omnibar -destination 'platform=macOS' -derivedDataPath build/DerivedData test; \
+	status=$$?; \
+	LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"; \
+	if [ -x "$$LSREGISTER" ]; then \
+	  for product in build/DerivedData/Build/Products/*/Omnibar.app; do \
+	    [ -e "$$product" ] || continue; \
+	    "$$LSREGISTER" -u "$$product" 2>/dev/null || true; \
+	  done; \
+	fi; \
+	rm -rf build/DerivedData/Build/Products/Debug/Omnibar.app; \
+	exit $$status
 
 run: build
 	-killall Omnibar

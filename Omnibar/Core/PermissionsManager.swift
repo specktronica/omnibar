@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 import Observation
 
@@ -106,18 +107,40 @@ nonisolated enum AccessibilityProbe {
 
     static func canInspectAny(
         pids: [pid_t],
+        requireGlobal: Bool = false,
         probe: (pid_t) -> AXError
     ) -> Bool {
-        for pid in pids.prefix(maxCandidates) {
-            let err = probe(pid)
-            if err == .success {
-                return true
+        let candidates = Array(pids.prefix(maxCandidates))
+        if !requireGlobal {
+            for pid in candidates {
+                let err = probe(pid)
+                if err == .success {
+                    return true
+                }
+                if err == .apiDisabled {
+                    return false
+                }
             }
+            return false
+        }
+
+        // On macOS 27.3+, per-app Accessibility grants allow one app (e.g.
+        // Finder) to succeed while other apps return `.apiDisabled`. Require
+        // no `.apiDisabled` across candidates and at least two responsive apps
+        // (when available) before treating global access as granted.
+        let requiredSuccesses = min(2, candidates.count)
+        guard requiredSuccesses > 0 else { return false }
+        var successes = 0
+        for pid in candidates {
+            let err = probe(pid)
             if err == .apiDisabled {
                 return false
             }
+            if err == .success {
+                successes += 1
+            }
         }
-        return false
+        return successes >= requiredSuccesses
     }
 
     static func probeApplication(pid: pid_t) -> AXError {
@@ -125,6 +148,42 @@ nonisolated enum AccessibilityProbe {
         AXUIElementSetMessagingTimeout(element, messagingTimeout)
         var value: CFTypeRef?
         return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value)
+    }
+}
+
+/// Builds the options dictionary for `AXIsProcessTrustedWithOptions`.
+///
+/// macOS 27.3 introduced per-app Accessibility access and requires
+/// `kAXTrustedCheckOptionTargetBundleIdentifier = kAXTrustedCheckTargetAllApplications`
+/// to check or prompt for global control across all apps. Resolving those constants
+/// dynamically keeps the codebase compatible with older macOS SDKs (such as CI).
+nonisolated enum AccessibilityTrustOptions {
+    private static func loadCFStringSymbol(_ name: String) -> String? {
+        let handle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let handle, let symbol = dlsym(handle, name) else { return nil }
+        let pointer = symbol.assumingMemoryBound(to: Unmanaged<CFString>?.self)
+        return pointer.pointee?.takeUnretainedValue() as String?
+    }
+
+    static let targetBundleIdentifierKey: String? =
+        loadCFStringSymbol("kAXTrustedCheckOptionTargetBundleIdentifier")
+    static let targetAllApplicationsValue: String? =
+        loadCFStringSymbol("kAXTrustedCheckTargetAllApplications")
+    static let supportsPerAppAccessibility: Bool =
+        targetBundleIdentifierKey != nil && targetAllApplicationsValue != nil
+
+    static func options(
+        prompt: Bool,
+        targetKey: String? = targetBundleIdentifierKey,
+        targetAll: String? = targetAllApplicationsValue
+    ) -> [String: Any] {
+        var dict: [String: Any] = [
+            "AXTrustedCheckOptionPrompt": prompt
+        ]
+        if let targetKey, let targetAll {
+            dict[targetKey] = targetAll
+        }
+        return dict
     }
 }
 
@@ -175,6 +234,8 @@ final class PermissionsManager {
         return .denied
     }
 
+    private static let isRunningTests = NSClassFromString("XCTestCase") != nil
+
     private let screenRecordingTrustedAtLaunch: Bool
     private var observedScreenRecordingGrant = false
     private var pollTimer: Timer?
@@ -185,6 +246,17 @@ final class PermissionsManager {
     private var probeObservedAccessibility = false
 
     init() {
+        if Self.isRunningTests {
+            // Avoid touching TCC or probing AX from the Apple Development-signed
+            // XCTest host, which would otherwise register a conflicting csreq.
+            accessibilityTrusted = false
+            screenRecordingTrustedAtLaunch = false
+            screenRecordingTrusted = false
+            screenRecordingNeedsRestart = false
+            conflictingCopyURL = nil
+            return
+        }
+
         accessibilityTrusted = Self.readFastAccessibilityTrusted()
         let preflight = CGPreflightScreenCaptureAccess()
         screenRecordingTrustedAtLaunch = preflight
@@ -204,18 +276,21 @@ final class PermissionsManager {
                 self?.refresh()
             }
         }
-        DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.apple.accessibility.api"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.scheduleAccessibilityRefreshBurst()
+        for name in Self.accessibilityNotificationNames {
+            DistributedNotificationCenter.default().addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.scheduleAccessibilityRefreshBurst()
+                }
             }
         }
     }
 
     func refresh() {
+        guard !Self.isRunningTests else { return }
         let fastAX = Self.readFastAccessibilityTrusted()
         let preflight = CGPreflightScreenCaptureAccess()
         let tccListed = Self.screenRecordingListedInTCC()
@@ -235,12 +310,18 @@ final class PermissionsManager {
     }
 
     func refreshConflictingCopy() {
+        guard !Self.isRunningTests else { return }
         guard conflictTask == nil else { return }
         let ourURL = Bundle.main.bundleURL
         let bundleID = Bundle.main.bundleIdentifier ?? "io.specktronica.omnibar"
         let preferredURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+        let registeredURLs = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: bundleID)
         conflictTask = Task.detached(priority: .utility) { [weak self] in
-            let detected = InstallConflict.detect(ourURL: ourURL, preferredURL: preferredURL)
+            let detected = InstallConflict.detect(
+                ourURL: ourURL,
+                preferredURL: preferredURL,
+                registeredURLs: registeredURLs
+            )
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.conflictTask = nil
@@ -273,11 +354,12 @@ final class PermissionsManager {
 
     @discardableResult
     func promptAccessibility() -> Bool {
+        guard !Self.isRunningTests else { return false }
         let action = PermissionPromptPolicy.accessibilityAction(hasPrompted: hasPromptedAccessibility)
         switch action {
         case .requestSystemPrompt:
             hasPromptedAccessibility = true
-            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            let options = AccessibilityTrustOptions.options(prompt: true) as CFDictionary
             let trusted = AXIsProcessTrustedWithOptions(options)
             if trusted {
                 applyState(
@@ -299,6 +381,7 @@ final class PermissionsManager {
 
     @discardableResult
     func promptScreenRecording() -> Bool {
+        guard !Self.isRunningTests else { return false }
         let action = PermissionPromptPolicy.screenRecordingAction(hasPrompted: hasPromptedScreenRecording)
         switch action {
         case .requestAndOpenSystemSettings:
@@ -394,9 +477,11 @@ final class PermissionsManager {
         let pids = AccessibilityProbe.candidatePIDs(runningApps: snapshots, selfPID: selfPID)
         guard !pids.isEmpty else { return }
 
+        let requireGlobal = AccessibilityTrustOptions.supportsPerAppAccessibility
         axProbeTask = Task.detached(priority: .userInitiated) { [weak self] in
             let canInspect = AccessibilityProbe.canInspectAny(
                 pids: pids,
+                requireGlobal: requireGlobal,
                 probe: AccessibilityProbe.probeApplication(pid:)
             )
             await MainActor.run { [weak self] in
@@ -416,9 +501,13 @@ final class PermissionsManager {
         }
     }
 
-    private static func readFastAccessibilityTrusted() -> Bool {
-        if AXIsProcessTrusted() { return true }
-        let options = ["AXTrustedCheckOptionPrompt": false] as CFDictionary
+    static let accessibilityNotificationNames: [Notification.Name] = [
+        Notification.Name("com.apple.accessibility.api"),
+        Notification.Name("com.apple.TCC.kTCCServiceAccessibilityPerTarget.authorization.changed"),
+    ]
+
+    static func readFastAccessibilityTrusted() -> Bool {
+        let options = AccessibilityTrustOptions.options(prompt: false) as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
     }
 
