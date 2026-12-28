@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Omnibar
 
@@ -31,28 +32,77 @@ final class ScreenGeometryGapsTests: XCTestCase {
         XCTAssertEqual(overlapping, 1)
     }
 
-    func testTaskbarFrameKeepsASideDockColumnClear() {
-        let screen = CGRect(x: 0, y: 0, width: 1600, height: 900)
-        let fullWidth = ScreenGeometry.taskbarFrame(
-            screenFrame: screen,
-            visibleFrame: CGRect(x: 0, y: 0, width: 1600, height: 875),
-            height: 50
-        )
-        XCTAssertEqual(fullWidth, CGRect(x: 0, y: 0, width: 1600, height: 50))
+    func testTaskbarFrameAlwaysSpansFullScreenWidth() {
+        let screens = [
+            CGRect(x: 0, y: 0, width: 1600, height: 900),
+            CGRect(x: -2560, y: 0, width: 2560, height: 1440),
+            CGRect(x: 2560, y: 0, width: 2560, height: 1440),
+            CGRect(x: 1440, y: -300, width: 1920, height: 1080)
+        ]
+        for screen in screens {
+            let bar = ScreenGeometry.taskbarFrame(screenFrame: screen, height: 50)
+            XCTAssertEqual(bar, CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: 50))
+            XCTAssertEqual(bar.minX, screen.minX)
+            XCTAssertEqual(bar.maxX, screen.maxX)
+        }
+    }
 
-        let rightDock = ScreenGeometry.taskbarFrame(
-            screenFrame: screen,
-            visibleFrame: CGRect(x: 0, y: 0, width: 1510, height: 875),
-            height: 50
-        )
-        XCTAssertEqual(rightDock, CGRect(x: 0, y: 0, width: 1510, height: 50))
+    func testTaskbarPanelFrameKeepsFullWidthWhenAutoHidden() {
+        let screen = CGRect(x: 2560, y: 0, width: 2560, height: 1440)
+        let shown = ScreenGeometry.taskbarPanelFrame(screenFrame: screen, height: 50, autoHidden: false)
+        XCTAssertEqual(shown, CGRect(x: 2560, y: 0, width: 2560, height: 50))
 
-        let leftDock = ScreenGeometry.taskbarFrame(
-            screenFrame: screen,
-            visibleFrame: CGRect(x: 90, y: 0, width: 1510, height: 875),
-            height: 50
-        )
-        XCTAssertEqual(leftDock, CGRect(x: 90, y: 0, width: 1510, height: 50))
+        let hidden = ScreenGeometry.taskbarPanelFrame(screenFrame: screen, height: 50, autoHidden: true)
+        XCTAssertEqual(hidden, CGRect(x: 2560, y: -48, width: 2560, height: 50))
+        XCTAssertEqual(hidden.minX, screen.minX)
+        XCTAssertEqual(hidden.maxX, screen.maxX)
+    }
+
+    func testTaskbarFrameOnLiveScreensIgnoresHorizontalVisibleFrameInsets() {
+        // Guards against macOS horizontal visibleFrame insets (e.g. a side Dock
+        // that still reserves visibleFrame width even when auto-hidden).
+        for screen in NSScreen.screens {
+            let bar = ScreenGeometry.taskbarFrame(on: screen, height: 50)
+            XCTAssertEqual(bar.minX, screen.frame.minX, "Left edge gap on \(screen.localizedName)")
+            XCTAssertEqual(bar.maxX, screen.frame.maxX, "Right edge gap on \(screen.localizedName)")
+            XCTAssertEqual(bar.width, screen.frame.width, "Width mismatch on \(screen.localizedName)")
+            XCTAssertEqual(bar.minY, screen.frame.minY)
+            XCTAssertEqual(bar.height, 50)
+        }
+    }
+
+    func testTaskbarPanelFillsFullScreenWidthWithoutClamping() {
+        let height = CGFloat(SettingsStore.shared.settings.taskbarHeight)
+        for screen in NSScreen.screens {
+            let panel = TaskbarPanel(screen: screen, present: false)
+            defer { panel.close() }
+
+            let expected = ScreenGeometry.taskbarFrame(on: screen, height: height)
+            XCTAssertEqual(panel.frame, expected, "Panel frame gap on \(screen.localizedName)")
+            XCTAssertEqual(panel.constrainFrameRect(expected, to: screen), expected)
+
+            let autoHidden = ScreenGeometry.taskbarPanelFrame(
+                screenFrame: screen.frame,
+                height: height,
+                autoHidden: true
+            )
+            XCTAssertEqual(panel.constrainFrameRect(autoHidden, to: screen), autoHidden)
+
+            guard let contentView = panel.contentView else {
+                XCTFail("Missing contentView on \(screen.localizedName)")
+                continue
+            }
+            contentView.layoutSubtreeIfNeeded()
+            XCTAssertEqual(contentView.bounds.width, screen.frame.width)
+            XCTAssertEqual(contentView.bounds.height, height)
+            for subview in contentView.subviews {
+                XCTAssertEqual(subview.frame, contentView.bounds)
+            }
+            if let taskbarView = contentView.subviews.compactMap({ $0 as? TaskbarView }).first,
+               SettingsStore.shared.settings.showDesktopButton {
+                XCTAssertEqual(taskbarView.showDesktopButtonFrame().maxX, screen.frame.width)
+            }
+        }
     }
 
     func testDisplayIDReturnsNilWhenNoOverlap() {

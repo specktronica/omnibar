@@ -13,12 +13,14 @@ final class TaskbarPanel: NSPanel {
     private var dismissWork: DispatchWorkItem?
     private(set) var isAutoHidden = false
     private(set) var isSuppressed = false
+    private let managesPresentation: Bool
     private var hoverItem: TaskItem?
     nonisolated(unsafe) private var otherMouseMonitor: Any?
 
-    init(screen: NSScreen) {
+    init(screen: NSScreen, present: Bool = true) {
         currentScreen = screen
         screenID = screen.displayID
+        managesPresentation = present
         let height = CGFloat(SettingsStore.shared.settings.taskbarHeight)
         let frame = ScreenGeometry.taskbarFrame(on: screen, height: height)
         super.init(
@@ -59,10 +61,14 @@ final class TaskbarPanel: NSPanel {
         taskbarView.onReorder = { [weak self] items in
             self?.commitReorder(items)
         }
-        orderFrontRegardless()
+        if present {
+            orderFrontRegardless()
+        }
         applyAppearance()
         applySnapshot(WindowTracker.shared.snapshot)
-        installOtherMouseMonitor()
+        if present {
+            installOtherMouseMonitor()
+        }
     }
 
     deinit {
@@ -80,6 +86,16 @@ final class TaskbarPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    /// Prevent AppKit from clamping the borderless taskbar panel to `visibleFrame`
+    /// horizontally or keeping it above the bottom edge when auto-hidden.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    private var activeScreen: NSScreen {
+        NSScreen.screens.first { $0.displayID == screenID } ?? currentScreen
+    }
 
     func updateScreen(_ screen: NSScreen) {
         currentScreen = screen
@@ -107,7 +123,7 @@ final class TaskbarPanel: NSPanel {
             orderOut(nil)
             startMenu.dismiss()
             cancelThumbnail(immediately: true, restoreFocus: false)
-        } else if !isAutoHidden {
+        } else if managesPresentation, !isAutoHidden {
             orderFrontRegardless()
         }
     }
@@ -153,29 +169,37 @@ final class TaskbarPanel: NSPanel {
         effectView.material = .menu
         effectView.blendingMode = .behindWindow
         effectView.state = .active
+        effectView.autoresizingMask = [.width, .height]
         host.addSubview(effectView)
 
         overlay.wantsLayer = true
+        overlay.autoresizingMask = [.width, .height]
         host.addSubview(overlay)
+
+        taskbarView.autoresizingMask = [.width, .height]
         host.addSubview(taskbarView)
     }
 
     private func layoutBar() {
+        let screen = activeScreen
+        currentScreen = screen
         let settings = SettingsStore.shared.settings
         let height = CGFloat(settings.taskbarHeight)
-        var frame = ScreenGeometry.taskbarFrame(on: currentScreen, height: height)
-        if isAutoHidden && settings.autoHide && !isSuppressed {
-            frame.origin.y = currentScreen.frame.minY - height + 2
-        }
+        let frame = ScreenGeometry.taskbarPanelFrame(
+            screenFrame: screen.frame,
+            height: height,
+            autoHidden: isAutoHidden && settings.autoHide && !isSuppressed
+        )
         if self.frame != frame {
             setFrame(frame, display: true)
         }
-        if !isSuppressed, !isVisible {
+        if managesPresentation, !isSuppressed, !isVisible {
             orderFrontRegardless()
         }
-        effectView.frame = contentView?.bounds ?? .zero
-        overlay.frame = contentView?.bounds ?? .zero
-        taskbarView.frame = contentView?.bounds ?? .zero
+        let bounds = contentView?.bounds ?? .zero
+        effectView.frame = bounds
+        overlay.frame = bounds
+        taskbarView.frame = bounds
         let alpha = max(0, min(1, 1 - settings.transparency))
         overlay.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(alpha * 0.92).cgColor
         if let contentView {
@@ -212,7 +236,7 @@ final class TaskbarPanel: NSPanel {
         guard !startMenu.isVisible else { return }
         let button = taskbarView.convert(taskbarView.startButtonFrame(), to: nil)
         let rect = convertToScreen(button)
-        startMenu.present(from: rect, screen: currentScreen)
+        startMenu.present(from: rect, screen: activeScreen)
     }
 
     func dismissStartMenu(restoreFrontApp: Bool = false) {
